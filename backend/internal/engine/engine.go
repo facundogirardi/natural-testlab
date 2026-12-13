@@ -18,6 +18,7 @@ import (
 	"natural-testlab/internal/casegen"
 	"natural-testlab/internal/codec"
 	"natural-testlab/internal/compare"
+	"natural-testlab/internal/ebcdic"
 	"natural-testlab/internal/natural"
 	"natural-testlab/internal/runner"
 	"natural-testlab/internal/store"
@@ -241,6 +242,9 @@ func (e *Engine) SaveCase(prog string, c casegen.Case) (*casegen.Case, error) {
 	if c.Title == "" {
 		return nil, errors.New("el caso necesita un título")
 	}
+	if c.AdabasReal && strings.TrimSpace(c.AdabasReason) == "" {
+		return nil, errors.New("para que el caso escriba en Adabas de verdad hay que poner el motivo (por defecto se simula)")
+	}
 	found := false
 	for i := range cases {
 		if cases[i].ID == c.ID && c.ID != "" {
@@ -315,6 +319,7 @@ type CaseResult struct {
 	Checks     []compare.Check    `json:"verificaciones"`
 	Diffs      []compare.FileDiff `json:"diferencias"`
 	Baseline   string             `json:"linea_base,omitempty"` // corrida de la que salió la línea base
+	Adabas     string             `json:"adabas,omitempty"`     // simulado | real (si el programa graba)
 	Error      string             `json:"error,omitempty"`
 }
 
@@ -459,6 +464,7 @@ func (e *Engine) runCase(ctx context.Context, p *Program, run *Run, c casegen.Ca
 		return res
 	}
 	res.RC, res.Abend, res.JobID = r.RC, r.Abend, r.JobID
+	res.Adabas = job.Adabas
 
 	outs := e.decodeOutputs(p.Analysis, outDir, e.Runner.Mode(), e.Runner.CodePage())
 	for _, o := range outs {
@@ -565,7 +571,88 @@ func (e *Engine) materializeFor(rn runner.Runner, p *Program, c casegen.Case, in
 	for _, r := range a.Reports {
 		job.Reports = append(job.Reports, r.Number)
 	}
-	return job, nil
+	return job, e.adabasMode(&job, p, c, inDir)
+}
+
+// CaptureWhat describe el work file de captura del Adabas simulado.
+const CaptureWhat = "Adabas SIMULADO: lo que el programa habría grabado (no se grabó)"
+
+// adabasMode decide si el caso graba en Adabas o corre la copia simulada.
+func (e *Engine) adabasMode(job *runner.Job, p *Program, c casegen.Case, inDir string) error {
+	if len(p.Analysis.Writes()) == 0 {
+		return nil
+	}
+	if c.AdabasReal {
+		if strings.TrimSpace(c.AdabasReason) == "" {
+			return errors.New("el caso está marcado para escribir en Adabas y falta el motivo")
+		}
+		job.Adabas = "real"
+		return nil
+	}
+	src, err := e.mainSource(p.Name)
+	if err != nil {
+		return err
+	}
+	wf := e.Cfg.Adabas.WorkFile
+	sim, _, err := natural.Simulate(src, p.Analysis, wf)
+	if err != nil {
+		return fmt.Errorf("no se pudo simular Adabas: %w (si este caso necesita grabar de verdad, marcalo \"escribir en Adabas\" con el motivo)", err)
+	}
+	path := filepath.Join(inDir, p.Name+"-SIMULADO.NSP")
+	if err := os.WriteFile(path, []byte(sim), 0o644); err != nil {
+		return err
+	}
+	job.Adabas, job.Source, job.CaptureWF = "simulado", path, wf
+	job.Outputs = append(job.Outputs, runner.File{DD: fmt.Sprintf("CMWKF%02d", wf), LRECL: natural.CaptureLRECL, What: CaptureWhat})
+	return nil
+}
+
+func (e *Engine) mainSource(prog string) (string, error) {
+	var m programMeta
+	if err := e.Store.ReadJSON(prog, &m, "programa.json"); err != nil {
+		return "", err
+	}
+	path, err := e.Store.Path(prog, "fuente", m.Main)
+	if err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(path)
+	return string(b), err
+}
+
+// decodeCapture lee el work file de captura: registros "OPERACION;NRO;VISTA;CAMPO;VALOR".
+func decodeCapture(data []byte, mode, cp string) ([][]string, error) {
+	var recs []string
+	if mode == codec.EBCDIC {
+		n := natural.CaptureLRECL
+		if len(data)%n != 0 {
+			return nil, fmt.Errorf("el archivo tiene %d bytes, que no es múltiplo del LRECL %d", len(data), n)
+		}
+		for i := 0; i < len(data); i += n {
+			s, err := ebcdic.Decode(data[i:i+n], cp)
+			if err != nil {
+				return nil, err
+			}
+			recs = append(recs, s)
+		}
+	} else {
+		recs = strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	}
+	rows := [][]string{}
+	for _, r := range recs {
+		if r = strings.TrimRight(r, " "); r == "" {
+			continue
+		}
+		row := strings.SplitN(r, ";", len(natural.CaptureColumns))
+		for len(row) < len(natural.CaptureColumns) {
+			row = append(row, "")
+		}
+		for i := range row {
+			row[i] = strings.TrimSpace(row[i])
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
 }
 
 // ScreenLines arma la entrada de pantalla en el formato de CMOBJIN: una línea por pantalla con
@@ -657,7 +744,13 @@ func (e *Engine) decodeOutputs(a *natural.Analysis, dir, mode, cp string) []comp
 			continue
 		}
 		o := compare.Output{DD: dd}
-		if wf, ok := wfByDD[dd]; ok {
+		if len(a.Writes()) > 0 && dd == fmt.Sprintf("CMWKF%02d", e.Cfg.Adabas.WorkFile) {
+			o.Kind, o.What, o.Columns = "workfile", CaptureWhat, natural.CaptureColumns
+			var err error
+			if o.Rows, err = decodeCapture(data, mode, cp); err != nil {
+				o.Error = err.Error()
+			}
+		} else if wf, ok := wfByDD[dd]; ok {
 			o.Kind, o.What = "workfile", wfLabel("work file de salida", wf)
 			cd, err := e.codecFor(a, wf, mode, cp)
 			if err == nil {

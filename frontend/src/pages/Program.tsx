@@ -113,6 +113,7 @@ export default function ProgramPage({ prog, tab, config }: { prog: string; tab: 
                       <td className="nowrap">
                         <b className="mono">{c.id}</b> <span className="tag">{KIND_LABEL[c.tipo] ?? c.tipo}</span>
                         {c.origen !== "generado" && <span className="tag tag-edit">{c.origen}</span>}
+                        {c.adabas_real && <span className="tag tag-real" title={c.adabas_motivo}>graba en Adabas</span>}
                       </td>
                       <td>
                         <div className="strong">{c.titulo}</div>

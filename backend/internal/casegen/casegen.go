@@ -47,7 +47,11 @@ type Case struct {
 	Expect        Expect                      `json:"esperado"`
 	Preconditions []string                    `json:"precondiciones,omitempty"`
 	Pending       string                      `json:"pendiente,omitempty"` // qué falta completar antes de ejecutarlo
-	Origin        string                      `json:"origen"`              // generado | manual
+	// AdabasReal: el caso graba de verdad en Adabas (STORE/UPDATE/DELETE). Por defecto se simula; se
+	// marca solo cuando hace falta (p. ej. el programa vuelve a leer lo que grabó) y con motivo.
+	AdabasReal   bool   `json:"adabas_real,omitempty"`
+	AdabasReason string `json:"adabas_motivo,omitempty"`
+	Origin       string `json:"origen"` // generado | manual
 }
 
 // KeyField es el nombre especial para la tecla en una pantalla.

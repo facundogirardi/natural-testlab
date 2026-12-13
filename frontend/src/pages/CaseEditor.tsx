@@ -22,6 +22,7 @@ export default function CaseEditor({ prog, analysis: a, initial, onClose, onSave
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
+  const writes = a.adabas.filter((d) => ["STORE", "UPDATE", "DELETE"].includes(d.sentencia));
   const screenFields = [...new Set(a.pantallas.flatMap((s) => s.campos))];
 
   const setWF = (wf: string, rows: Values[]) => setC({ ...c, work_files: { ...c.work_files, [wf]: rows } });
@@ -40,6 +41,11 @@ export default function CaseEditor({ prog, analysis: a, initial, onClose, onSave
       },
       precondiciones: lines(pre),
     };
+    if (c.adabas_real && !c.adabas_motivo?.trim()) {
+      setError("Para escribir en Adabas de verdad hay que poner el motivo.");
+      setSaving(false);
+      return;
+    }
     if (rc.trim() !== "" && !Number.isInteger(Number(rc))) {
       setError("El RC tiene que ser un número entero.");
       setSaving(false);
@@ -116,6 +122,23 @@ export default function CaseEditor({ prog, analysis: a, initial, onClose, onSave
           </div>
           <label>Precondiciones en Adabas (una por línea; quien ejecuta la prueba las tiene que garantizar)<textarea rows={2} value={pre} onChange={(e) => setPre(e.target.value)} /></label>
         </fieldset>
+
+        {writes.length > 0 && (
+          <fieldset>
+            <legend>Adabas</legend>
+            <p className="small muted">
+              El programa graba ({[...new Set(writes.map((w) => `${w.sentencia} ${w.ddm ?? w.vista ?? ""}`.trim()))].join(", ")}).
+              Por defecto la prueba lo <b>simula</b>: corre una copia que no graba y muestra lo que habría grabado.
+            </p>
+            <label className="check">
+              <input type="checkbox" checked={!!c.adabas_real} onChange={(e) => setC({ ...c, adabas_real: e.target.checked })} />
+              Escribir en Adabas de verdad (solo si hace falta, p. ej. el caso depende de leer lo que grabó)
+            </label>
+            {c.adabas_real && (
+              <label>Motivo (queda en el reporte)<input value={c.adabas_motivo ?? ""} onChange={(e) => setC({ ...c, adabas_motivo: e.target.value })} /></label>
+            )}
+          </fieldset>
+        )}
 
         {error && <p className="error">{error}</p>}
         <div className="modal-foot">

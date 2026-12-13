@@ -19,17 +19,18 @@ import (
 // ZoweConfig ejecuta los casos en el mainframe con Zowe CLI (z/OSMF): sube las entradas a
 // datasets, hace submit de un JCL con NATBATCH, espera y baja las salidas.
 type ZoweConfig struct {
-	Zowe       string   `json:"zowe"`        // ejecutable (por defecto "zowe")
-	ExtraArgs  []string `json:"args_extra"`  // p. ej. ["--zosmf-profile", "desa"]
-	HLQ        string   `json:"hlq"`         // calificador de los datasets de prueba: USUARIO.NTL
-	JobCard    []string `json:"job_card"`    // líneas de la tarjeta JOB (el nombre del job se reemplaza en {job})
-	Steplib    []string `json:"steplib"`     // librerías de carga de Natural
-	NatBatch   string   `json:"natbatch"`    // programa del EXEC (NATBATCH, o el nucleus de la instalación)
-	NatParm    string   `json:"parm"`        // PARM del EXEC (parámetros dinámicos de Natural)
-	Library    string   `json:"libreria"`    // librería Natural donde está el programa (LOGON)
-	CodePage   string   `json:"code_page"`   // cp037 por defecto
-	Space      string   `json:"space"`       // SPACE de las salidas: (TRK,(15,15),RLSE)
-	TimeoutSec int      `json:"timeout_seg"` // espera del job
+	Zowe       string   `json:"zowe"`              // ejecutable (por defecto "zowe")
+	ExtraArgs  []string `json:"args_extra"`        // p. ej. ["--zosmf-profile", "desa"]
+	HLQ        string   `json:"hlq"`               // calificador de los datasets de prueba: USUARIO.NTL
+	JobCard    []string `json:"job_card"`          // líneas de la tarjeta JOB (el nombre del job se reemplaza en {job})
+	Steplib    []string `json:"steplib"`           // librerías de carga de Natural
+	NatBatch   string   `json:"natbatch"`          // programa del EXEC (NATBATCH, o el nucleus de la instalación)
+	NatParm    string   `json:"parm"`              // PARM del EXEC (parámetros dinámicos de Natural)
+	Library    string   `json:"libreria"`          // librería Natural donde está el programa (LOGON)
+	SimLibrary string   `json:"libreria_simulada"` // librería de prueba donde se cataloga la copia con Adabas simulado
+	CodePage   string   `json:"code_page"`         // cp037 por defecto
+	Space      string   `json:"space"`             // SPACE de las salidas: (TRK,(15,15),RLSE)
+	TimeoutSec int      `json:"timeout_seg"`       // espera del job
 }
 
 // DefaultZowe es una configuración de ejemplo: hay que adaptarla a la instalación.
@@ -145,10 +146,17 @@ func (z *Zowe) JCL(job Job, screenLines []string) (string, error) {
 			return "", fmt.Errorf("línea de entrada de pantalla inválida para JCL (empieza con // o /*, o pasa 80 columnas): %q", l)
 		}
 	}
+	lib := z.cfg.Library
+	if job.Adabas == "simulado" {
+		if z.cfg.SimLibrary == "" {
+			return "", fmt.Errorf("el programa graba en Adabas y la prueba lo simula: configurá zowe.libreria_simulada (librería de prueba) y catalogá ahí la copia simulada que deja ntl preparar")
+		}
+		lib = z.cfg.SimLibrary
+	}
 	err := t.Execute(&syn, map[string]any{
 		"Card": card, "Pgm": z.cfg.NatBatch, "Parm": z.cfg.NatParm, "Steplib": z.cfg.Steplib,
 		"Inputs": ins, "Outputs": outs, "Reports": reports, "Space": z.cfg.Space,
-		"Screen": screenLines, "Library": z.cfg.Library, "Program": job.Program,
+		"Screen": screenLines, "Library": lib, "Program": job.Program,
 	})
 	return syn.String(), err
 }

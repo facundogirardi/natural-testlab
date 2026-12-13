@@ -108,6 +108,9 @@ func TestCycle(t *testing.T) {
 	if w := do(t, h, "GET", url+"/reporte.html", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "Ana") {
 		t.Fatalf("reporte: %d", w.Code)
 	}
+	if w := do(t, h, "GET", url+"/reporte.md", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "## Resumen de casos") || !strings.Contains(w.Body.String(), "Ana") {
+		t.Fatalf("reporte md: %d\n%s", w.Code, w.Body.String())
+	}
 	if w := do(t, h, "GET", url+"/paquete.zip", nil, nil); w.Code != 200 || w.Body.Len() == 0 {
 		t.Fatalf("zip: %d", w.Code)
 	}

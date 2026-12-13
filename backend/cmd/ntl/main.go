@@ -4,7 +4,7 @@
 //	ntl importar FUENTE [DATA-AREAS...]        lo carga en la raíz de trabajo con sus casos
 //	ntl probar PROGRAMA [-casos C01,C02]       ejecuta los casos y compara con la línea base
 //	ntl aprobar PROGRAMA CORRIDA -por NOMBRE   aprueba la corrida (pasa a ser la línea base)
-//	ntl reporte PROGRAMA CORRIDA [-o archivo]  genera el reporte HTML (o .zip)
+//	ntl reporte PROGRAMA CORRIDA [-o archivo]  genera el reporte Markdown (o .html, .zip)
 //	ntl preparar PROGRAMA -o CARPETA          arma entradas EBCDIC y JCL para el host, sin enviar nada
 //	ntl servir                                 levanta la interfaz web
 //
@@ -41,7 +41,7 @@ Uso:
   ntl importar FUENTE [DATA-AREAS...]         carga el programa y genera sus casos
   ntl probar PROGRAMA [-casos C01,C02]        ejecuta los casos y compara con la línea base
   ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-comentario TEXTO] [-rechazar] [-casos C01,C02]
-  ntl reporte PROGRAMA CORRIDA [-o archivo.html|archivo.zip]
+  ntl reporte PROGRAMA CORRIDA [-o archivo.md|archivo.html|archivo.zip]
   ntl preparar PROGRAMA -o CARPETA [-casos C01,C02] [-hlq HLQ]
                                               arma entradas EBCDIC y JCL para el host, sin enviar nada
   ntl servir                                  interfaz web (http://127.0.0.1:8080)
@@ -242,7 +242,7 @@ func probar(e *engine.Engine, args []string) (int, error) {
 	}
 	s := r.Summary
 	fmt.Printf("\nPasaron %d · fallaron %d · error %d · nuevos %d · omitidos %d\n", s.Passed, s.Failed, s.Errors, s.New, s.Skipped)
-	fmt.Printf("Reporte: ntl reporte %s %s -o %s-%s.html\n", r.Program, r.ID, r.Program, r.ID)
+	fmt.Printf("Reporte: ntl reporte %s %s -o %s-%s.md\n", r.Program, r.ID, r.Program, r.ID)
 	switch {
 	case s.Failed > 0 || s.Errors > 0:
 		return 1, nil
@@ -282,7 +282,7 @@ func aprobar(e *engine.Engine, args []string) (int, error) {
 
 func reporte(e *engine.Engine, args []string) (int, error) {
 	fs := flag.NewFlagSet("reporte", flag.ContinueOnError)
-	out := fs.String("o", "", "archivo de salida (.html o .zip)")
+	out := fs.String("o", "", "archivo de salida (.md, .html o .zip; por defecto .md)")
 	pos, err := parse(fs, args)
 	if err != nil || len(pos) != 2 {
 		return 2, errors.New("uso: ntl reporte PROGRAMA CORRIDA [-o archivo]")
@@ -297,10 +297,13 @@ func reporte(e *engine.Engine, args []string) (int, error) {
 		defer f.Close()
 		w = f
 	}
-	if strings.HasSuffix(strings.ToLower(*out), ".zip") {
+	switch ext := strings.ToLower(filepath.Ext(*out)); ext {
+	case ".zip":
 		err = report.Zip(w, e, prog, pos[1])
-	} else {
+	case ".html", ".htm":
 		err = report.HTML(w, e, prog, pos[1])
+	default:
+		err = report.Markdown(w, e, prog, pos[1])
 	}
 	if err != nil {
 		return 2, err
@@ -374,6 +377,12 @@ func preparar(e *engine.Engine, args []string) (int, error) {
 			continue
 		}
 		fmt.Fprintf(&b, "%s  %s\n", p.CaseID, filepath.Join(p.Dir, "entradas", "JOB.jcl"))
+		switch p.Adabas {
+		case "simulado":
+			fmt.Fprintf(&b, "   adabas   SIMULADO: catalogá %s en la librería simulada antes del submit\n", p.Source)
+		case "real":
+			fmt.Fprintf(&b, "   adabas   ESCRIBE EN ADABAS DE VERDAD\n")
+		}
 		for _, f := range p.Inputs {
 			fmt.Fprintf(&b, "   entrada  %-8s %s\n", f.DD, f.What)
 		}

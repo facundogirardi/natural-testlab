@@ -307,11 +307,38 @@ func clim0100(in, out string) (int, error) {
 		}
 		msg := "CONSULTA OK"
 		if opc == "B" {
-			c.estado = "B"
+			if err := grabar(out, "UPDATE", "CLIENTES", c, nro); err != nil {
+				return 16, err
+			}
 			msg = "CLIENTE DADO DE BAJA"
 		}
 		fmt.Fprintf(w, "CLIENTE %8s %s\nDOCUMENTO %s %s\nLIMITE %s\n%s\n\n", nroTxt, c.nombre, c.tipoDoc, c.nroDoc, c.limite, msg)
 	}
 	fmt.Fprintln(w, "*** FIN DE DATOS DE ENTRADA ***")
 	return 0, nil
+}
+
+// grabar hace el UPDATE. Con NTL_ADABAS=simulado no toca la base: deja lo que habría grabado en
+// el work file de captura (NTL_ADABAS_WF), igual que la copia simulada que corre en el host.
+var opn int
+
+func grabar(out, op, vista string, c *cliente, nro string) error {
+	nuevo := *c
+	nuevo.estado = "B"
+	if os.Getenv("NTL_ADABAS") != "simulado" {
+		*c = nuevo
+		return nil
+	}
+	f, err := os.OpenFile(filepath.Join(out, fmt.Sprintf("CMWKF%02s.txt", os.Getenv("NTL_ADABAS_WF"))), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	opn++
+	limite := strings.ReplaceAll(nuevo.limite, ",", "")
+	for _, kv := range [][2]string{{"NRO-CLIENTE", nro}, {"NOMBRE", nuevo.nombre}, {"TIPO-DOC", nuevo.tipoDoc},
+		{"NRO-DOC", strings.TrimLeft(nuevo.nroDoc, "0")}, {"ESTADO", nuevo.estado}, {"LIMITE-CRED", limite}} {
+		fmt.Fprintf(f, "%s;%d;%s;%s;%s\n", op, opn, vista, kv[0], kv[1])
+	}
+	return nil
 }

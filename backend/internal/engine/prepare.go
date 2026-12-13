@@ -20,6 +20,8 @@ type Prepared struct {
 	Inputs  []runner.File `json:"entradas"`
 	Outputs []runner.File `json:"salidas"`
 	Skipped string        `json:"omitido,omitempty"`
+	Adabas  string        `json:"adabas,omitempty"` // simulado | real
+	Source  string        `json:"fuente_simulado,omitempty"`
 }
 
 // noHost es el Exec del modo preparar: no se habla con el host.
@@ -38,6 +40,9 @@ func (e *Engine) Prepare(prog, dir string, ids []string, hlqDefault string) ([]P
 	zc := e.Cfg.Zowe
 	if zc.HLQ == "" || zc.HLQ == "USUARIO.NTL" {
 		zc.HLQ = hlqDefault
+	}
+	if zc.SimLibrary == "" {
+		zc.SimLibrary = "NTLSIM"
 	}
 	z, err := runner.NewZowe(zc, e.Cfg.Online, noHost)
 	if err != nil {
@@ -80,6 +85,7 @@ func (e *Engine) Prepare(prog, dir string, ids []string, hlqDefault string) ([]P
 			return nil, err
 		}
 		pr.JCL = jcl
+		pr.Adabas, pr.Source = job.Adabas, job.Source
 		for _, f := range job.Inputs {
 			if f.DD != "CMOBJIN" {
 				f.What += " → " + z.DSN(job, f.DD)

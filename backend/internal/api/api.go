@@ -2,6 +2,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -42,6 +43,7 @@ func (s *Server) Handler(staticDir string) http.Handler {
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/casos/{id}", s.caseFiles)
 	mux.HandleFunc("POST /api/programas/{p}/corridas/{r}/aprobacion", s.approve)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/reporte.html", s.reportHTML)
+	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/reporte.md", s.reportMD)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/paquete.zip", s.reportZip)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, http.StatusNotFound, "ruta inexistente") })
 	if staticDir != "" {
@@ -286,6 +288,23 @@ func (s *Server) reportHTML(w http.ResponseWriter, r *http.Request) {
 		slog.Error("reporte", "err", err)
 		fail(w, http.StatusNotFound, "no se pudo generar el reporte")
 	}
+}
+
+func (s *Server) reportMD(w http.ResponseWriter, r *http.Request) {
+	prog, id := strings.ToUpper(r.PathValue("p")), r.PathValue("r")
+	if !store.ValidName(id) {
+		fail(w, http.StatusBadRequest, "corrida inválida")
+		return
+	}
+	var b bytes.Buffer
+	if err := report.Markdown(&b, s.Engine, prog, id); err != nil {
+		slog.Error("reporte", "err", err)
+		fail(w, http.StatusNotFound, "no se pudo generar el reporte")
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+prog+"-"+id+`.md"`)
+	_, _ = w.Write(b.Bytes())
 }
 
 func (s *Server) reportZip(w http.ResponseWriter, r *http.Request) {

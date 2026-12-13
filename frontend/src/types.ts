@@ -27,7 +27,7 @@ export interface Rule {
   sobre: "entrada" | "adabas" | "interno";
   dentro_de?: string;
 }
-export interface DBAccess { sentencia: string; vista?: string; ddm?: string; descriptor?: string; valor?: string; linea: number }
+export interface DBAccess { sentencia: string; vista?: string; ddm?: string; descriptor?: string; valor?: string; linea: number; linea_fin?: number }
 
 export interface Analysis {
   programa: string;
@@ -69,6 +69,8 @@ export interface Case {
   esperado: Expect;
   precondiciones?: string[];
   pendiente?: string;
+  adabas_real?: boolean;
+  adabas_motivo?: string;
   origen: "generado" | "editado" | "manual";
 }
 
@@ -103,6 +105,7 @@ export interface CaseResult {
   verificaciones: Check[];
   diferencias: FileDiff[];
   linea_base?: string;
+  adabas?: "simulado" | "real";
   error?: string;
 }
 

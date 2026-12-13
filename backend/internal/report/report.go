@@ -1,4 +1,4 @@
-// Package report genera el reporte de una corrida (HTML autocontenido, imprimible) y el paquete
+// Package report genera el reporte de una corrida (Markdown por defecto, o HTML autocontenido e imprimible) y el paquete
 // ZIP con el reporte, las entradas, las salidas y los registros de la corrida.
 package report
 
@@ -70,13 +70,21 @@ type view struct {
 
 // HTML escribe el reporte de una corrida.
 func HTML(w io.Writer, e *engine.Engine, prog, runID string) error {
-	p, err := e.Load(prog)
+	v, err := build(e, prog, runID)
 	if err != nil {
 		return err
 	}
+	return tmpl.Execute(w, v)
+}
+
+func build(e *engine.Engine, prog, runID string) (view, error) {
+	p, err := e.Load(prog)
+	if err != nil {
+		return view{}, err
+	}
 	run, err := e.GetRun(prog, runID)
 	if err != nil {
-		return err
+		return view{}, err
 	}
 	byID := map[string]casegen.Case{}
 	for _, c := range p.Cases {
@@ -90,10 +98,10 @@ func HTML(w io.Writer, e *engine.Engine, prog, runID string) error {
 		}
 		v.Cases = append(v.Cases, cv)
 	}
-	return tmpl.Execute(w, v)
+	return v, nil
 }
 
-// Zip escribe el paquete de la corrida: reporte.html, corrida.json, analisis.json, casos.json y
+// Zip escribe el paquete de la corrida: reporte.md, reporte.html, corrida.json, analisis.json, casos.json y
 // las carpetas de entradas y salidas de cada caso.
 func Zip(w io.Writer, e *engine.Engine, prog, runID string) error {
 	var html bytes.Buffer
@@ -110,6 +118,13 @@ func Zip(w io.Writer, e *engine.Engine, prog, runID string) error {
 		return err
 	}
 	prefix := fmt.Sprintf("%s-%s/", prog, runID)
+	var md bytes.Buffer
+	if err := Markdown(&md, e, prog, runID); err != nil {
+		return err
+	}
+	if err := add(prefix+"reporte.md", md.Bytes()); err != nil {
+		return err
+	}
 	if err := add(prefix+"reporte.html", html.Bytes()); err != nil {
 		return err
 	}

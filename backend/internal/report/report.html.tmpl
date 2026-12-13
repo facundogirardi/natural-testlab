@@ -78,7 +78,7 @@
       {{range .Cases}}
         <tr>
           <td class="mono"><a href="#{{.Result.CaseID}}">{{.Result.CaseID}}</a></td>
-          <td>{{.Result.Title}}</td>
+          <td>{{.Result.Title}}{{if eq .Result.Adabas "real"}} <b>· graba en Adabas</b>{{end}}</td>
           <td class="st {{statusClass .Result.Status}}">{{statusIcon .Result.Status}} {{.Result.Status}}</td>
           <td class="mono">{{if eq .Result.Status "OMITIDO"}}—{{else}}{{.Result.RC}}{{if .Result.Abend}} {{.Result.Abend}}{{end}}{{end}}</td>
           <td>{{$ok := 0}}{{range .Result.Checks}}{{if .OK}}{{$ok = inc $ok}}{{end}}{{end}}{{$ok}}/{{len .Result.Checks}}</td>
@@ -97,6 +97,8 @@
       {{if .Result.Baseline}}<span class="muted">comparado con la línea base de la corrida {{.Result.Baseline}}</span>{{end}}
     </div>
     <p><b>Qué prueba:</b> {{.Case.Purpose}}</p>
+    {{if eq .Result.Adabas "simulado"}}<p><b>Adabas:</b> simulado. Los STORE/UPDATE/DELETE no se grabaron; lo que se habría grabado está en la salida «Adabas SIMULADO».</p>
+    {{else if eq .Result.Adabas "real"}}<p class="st fail">Adabas: este caso GRABÓ DE VERDAD. Motivo: {{.Case.AdabasReason}}</p>{{end}}
     {{if .Case.Preconditions}}<p><b>Precondiciones:</b></p><ul>{{range .Case.Preconditions}}<li>{{.}}</li>{{end}}</ul>{{end}}
     {{if .Result.Error}}<p class="st fail">{{.Result.Error}}</p>{{end}}
     {{if .Case.Expect.Notes}}<p><b>A verificar por el usuario:</b></p><ul>{{range .Case.Expect.Notes}}<li>{{.}}</li>{{end}}</ul>{{end}}

@@ -5,7 +5,7 @@ Pruebas de regresión para programas **Natural / Adabas**, batch y online.
 1. **Analiza** el fuente: el `DEFINE DATA` (con sus data areas), qué lee (work files, `INPUT` o mapas, parámetros), qué graba (work files, reportes), los accesos a Adabas y cada regla (`IF`, `DECIDE`, `ACCEPT/REJECT`, `IF NO RECORDS FOUND`) con lo que provoca (`REINPUT`, `TERMINATE`, rechazos, mensajes).
 2. **Genera los casos de prueba** con sus archivos de entrada: el camino normal, un caso por regla, los valores límite de cada comparación, el archivo vacío y un lote completo. Lo esperado sale del fuente: el mensaje del `REINPUT`, el RC del `TERMINATE`, los textos que se graban.
 3. **Ejecuta** los casos en el entorno que configures (mainframe con la Zowe CLI, o un comando local).
-4. Arma un **reporte** con qué se probó, las entradas, las salidas y las verificaciones, para que el **usuario lo revise y dé el OK**.
+4. Arma un **reporte** en **Markdown** (también HTML imprimible y un ZIP con todo) con qué se probó, las entradas, las salidas y las verificaciones, para que el **usuario lo revise y dé el OK**.
 5. Lo aprobado queda como **línea base**. Cuando se cambia el programa se vuelven a ejecutar los mismos casos y se compara cada salida campo por campo con la línea base: cualquier cambio de comportamiento queda marcado.
 
 ```
@@ -42,7 +42,7 @@ ntl analizar FUENTE [-I carpeta-data-areas] [-json]   muestra el análisis y los
 ntl importar FUENTE [DATA-AREAS...]                   carga el programa y genera sus casos
 ntl probar PROGRAMA [-casos C01,C02]                  ejecuta y compara con la línea base
 ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-comentario X] [-rechazar] [-casos ...]
-ntl reporte PROGRAMA CORRIDA [-o reporte.html | -o paquete.zip]
+ntl reporte PROGRAMA CORRIDA [-o reporte.md | -o reporte.html | -o paquete.zip]   (Markdown por defecto)
 ntl preparar PROGRAMA -o CARPETA [-casos ...] [-hlq X]  arma entradas EBCDIC + JCL por caso, sin tocar el host
 ntl servir                                            interfaz web
 ```
@@ -80,6 +80,15 @@ Los casos generados se pueden **editar** (registros, pantallas, lo esperado) y s
 - **Subprogramas**: se genera un programa conductor (`NTLD...`, solapa Análisis) que lee los parámetros de un work file, hace el `CALLNAT` y graba lo devuelto. Hay que catalogarlo en la librería de pruebas.
 - **Reglas sobre datos de Adabas**: el caso indica la **precondición** (qué registro tiene que existir o no existir). Si el valor no se puede deducir, el caso queda **a completar** y no se ejecuta hasta que alguien lo complete. Los datos de la base de pruebas los tiene que garantizar el equipo (o un job de carga previo).
 
+## Adabas: simulado por defecto
+
+Las pruebas **no graban en Adabas**: si el programa tiene `STORE`, `UPDATE` o `DELETE`, cada caso corre una **copia simulada** del fuente (`entradas/PROGRAMA-SIMULADO.NSP`) donde esas sentencias quedan comentadas con `*NTL` y en su lugar se graba, en el work file 32 (`adabas.work_file_simulacion` en `ntl.json`), una fila por campo con lo que se habría grabado: `operación; nro; vista; campo; valor`. Esa salida («Adabas SIMULADO») aparece en el reporte y se compara contra la línea base como cualquier otra, así que un cambio en lo que el programa grabaría también se detecta.
+
+- **Solo cuando hace falta** (por ejemplo, el caso depende de volver a leer lo que grabó) se marca el caso **«Escribir en Adabas de verdad»**, con un **motivo** obligatorio que queda en el reporte. Ese caso corre el programa original.
+- El análisis avisa cuando el programa vuelve a leer un archivo que graba, y cuando hace `CALLNAT`: lo que graben los subprogramas **no** se simula.
+- En el mainframe la copia simulada se cataloga en una librería de prueba (`zowe.libreria_simulada`) y el job hace `LOGON` a esa librería. `ntl preparar` deja la copia y el JCL para revisarlos antes.
+- Limitaciones: programas en modo reporte (sin `DEFINE DATA`) y `STORE`/`UPDATE` en la misma línea que otra sentencia (`IF ... STORE X`) no se pueden simular: el caso da error en vez de grabar.
+
 ## Ejecutar en el mainframe (Zowe)
 
 Configurá la Zowe CLI con un perfil z/OSMF que funcione (`zowe zosmf check status`) y en `ntl.json`:
@@ -95,6 +104,7 @@ Configurá la Zowe CLI con un perfil z/OSMF que funcione (`zowe zosmf check stat
     "natbatch": "NATBATCH",
     "parm": "IM=D,MADIO=0,MT=0,MAXCL=0",
     "libreria": "PRUEBAS",
+    "libreria_simulada": "NTLSIM",
     "code_page": "cp037"
   }
 }

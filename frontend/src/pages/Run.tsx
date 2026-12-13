@@ -32,8 +32,8 @@ export default function RunPage({ prog, runId, config }: { prog: string; runId: 
           </p>
         </div>
         <div className="actions">
-          <a className="button" href={`${url}/reporte.html`} target="_blank" rel="noopener">Ver reporte</a>
-          <a className="button" href={`${url}/reporte.html?descargar=1`}>Descargar reporte</a>
+          <a className="button" href={`${url}/reporte.md`}>Descargar reporte (.md)</a>
+          <a className="button" href={`${url}/reporte.html`} target="_blank" rel="noopener">Ver reporte (HTML)</a>
           <a className="button" href={`${url}/paquete.zip`}>Paquete .zip (reporte + archivos)</a>
         </div>
       </div>
@@ -122,6 +122,8 @@ function CaseDetail({ url, r }: { url: string; r: CaseResult }) {
 
   return (
     <div className="case-body">
+      {r.adabas === "simulado" && <p className="small muted">Adabas <b>simulado</b>: no se grabó nada; lo que se habría grabado está en la salida «Adabas SIMULADO».</p>}
+      {r.adabas === "real" && <p className="error">Este caso grabó en Adabas de verdad (marcado «escribir en Adabas»; el motivo está en el caso).</p>}
       {r.error && <p className="error">{r.error}</p>}
       {r.verificaciones?.length > 0 && (
         <>

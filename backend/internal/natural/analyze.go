@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -63,6 +64,7 @@ type DBAccess struct {
 	Descriptor string `json:"descriptor,omitempty"`
 	Value      string `json:"valor,omitempty"`
 	Line       int    `json:"linea"`
+	LastLine   int    `json:"linea_fin,omitempty"`
 }
 
 // Call es una llamada a otro objeto.
@@ -216,9 +218,11 @@ func toSet(s string) map[string]bool {
 }
 
 type stmt struct {
-	Line int
-	Toks []string
-	Text string
+	Line  int
+	Last  int    // última línea de la sentencia
+	Label string // R1. READ ... → R1
+	Toks  []string
+	Text  string
 }
 
 func (s stmt) kw(i int) string {
@@ -238,14 +242,17 @@ func statements(lines []srcLine) []stmt {
 		if len(toks) == 0 {
 			continue
 		}
+		label := ""
 		if labelRe.MatchString(toks[0]) && len(toks) > 1 { // R1. READ ...
+			label = strings.TrimSuffix(toks[0], ".")
 			toks = toks[1:]
 		}
 		if stmtKeywords[toks[0]] || len(out) == 0 {
-			out = append(out, stmt{Line: l.N, Toks: toks, Text: strings.TrimSpace(l.Text)})
+			out = append(out, stmt{Line: l.N, Last: l.N, Label: label, Toks: toks, Text: strings.TrimSpace(l.Text)})
 			continue
 		}
 		last := &out[len(out)-1]
+		last.Last = l.N
 		last.Toks = append(last.Toks, toks...)
 		last.Text += " " + strings.TrimSpace(l.Text)
 	}
@@ -255,8 +262,8 @@ func statements(lines []srcLine) []stmt {
 	for _, s := range out {
 		if (s.kw(0) == "IF" || s.kw(0) == "WHEN") && len(s.Toks) > 2 {
 			if cut := actionStart(s.Toks[1:]); cut > 0 {
-				res = append(res, stmt{Line: s.Line, Toks: s.Toks[:cut+1], Text: s.Text})
-				res = append(res, stmt{Line: s.Line, Toks: s.Toks[cut+1:], Text: strings.Join(s.Toks[cut+1:], " ")})
+				res = append(res, stmt{Line: s.Line, Last: s.Last, Toks: s.Toks[:cut+1], Text: s.Text})
+				res = append(res, stmt{Line: s.Line, Last: s.Last, Toks: s.Toks[cut+1:], Text: strings.Join(s.Toks[cut+1:], " ")})
 				continue
 			}
 		}
@@ -333,6 +340,7 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 		a.Rules = append(a.Rules, r)
 	}
 
+	loopView := map[string]DBAccess{}
 	for i, s := range sts {
 		curStmt = i
 		k := s.kw(0)
@@ -354,10 +362,14 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 			reports[n] = append(reports[n], s.Line)
 		case k == "READ" || k == "FIND" || k == "HISTOGRAM" || k == "GET" || k == "STORE":
 			if acc, ok := a.dbAccess(s); ok {
+				acc.LastLine = s.Last
 				a.Adabas = append(a.Adabas, acc)
+				if s.Label != "" && acc.View != "" {
+					loopView[s.Label] = acc
+				}
 			}
 		case k == "UPDATE" || k == "DELETE":
-			a.Adabas = append(a.Adabas, DBAccess{Statement: k, Line: s.Line})
+			a.Adabas = append(a.Adabas, a.writeTarget(s, loopView))
 		case k == "CALLNAT" || k == "FETCH":
 			name := s.kw(1)
 			if name == "RETURN" || name == "REPEAT" {
@@ -443,6 +455,7 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 	a.Parameters = a.parameterFields()
 	a.classify(ext)
 	a.markSources()
+	a.adabasWarnings()
 	if a.WorkFilesIn == nil {
 		a.WorkFilesIn = []WorkFile{}
 	}
@@ -561,7 +574,7 @@ func (a *Analysis) dbAccess(s stmt) (DBAccess, bool) {
 		}
 		i++
 	}
-	for _, skip := range []string{"MULTI-FETCH", "PHYSICAL", "LOGICAL", "FIRST", "UNIQUE", "NUMBER", "IN", "FILE"} {
+	for _, skip := range []string{"MULTI-FETCH", "PHYSICAL", "LOGICAL", "FIRST", "UNIQUE", "NUMBER", "RECORD", "IN", "FILE"} {
 		if s.kw(i) == skip {
 			i++
 		}
@@ -994,4 +1007,70 @@ func (a *Analysis) hasMap() bool {
 		}
 	}
 	return false
+}
+
+// writeTarget resuelve la vista de un UPDATE o DELETE: la del READ/FIND/GET con la etiqueta o el
+// que nombra ("UPDATE (R1.)") o, si no, la del
+// último acceso anterior con vista.
+func (a *Analysis) writeTarget(s stmt, byLabel map[string]DBAccess) DBAccess {
+	acc := DBAccess{Statement: s.kw(0), Line: s.Line, LastLine: s.Last}
+	i := 1
+	if s.kw(i) == "RECORD" {
+		i++
+	}
+	var from *DBAccess
+	if s.kw(i) == "(" {
+		ref := strings.TrimSuffix(s.kw(i+1), ".")
+		if r, ok := byLabel[ref]; ok {
+			from = &r
+		}
+	}
+	if from == nil {
+		for j := len(a.Adabas) - 1; j >= 0; j-- {
+			if st := a.Adabas[j].Statement; a.Adabas[j].View != "" && (st == "READ" || st == "FIND" || st == "GET") {
+				from = &a.Adabas[j]
+				break
+			}
+		}
+	}
+	if from != nil {
+		acc.View, acc.DDM = from.View, from.DDM
+	}
+	return acc
+}
+
+// Writes devuelve los STORE, UPDATE y DELETE del programa.
+func (a *Analysis) Writes() []DBAccess {
+	var w []DBAccess
+	for _, d := range a.Adabas {
+		if d.Statement == "STORE" || d.Statement == "UPDATE" || d.Statement == "DELETE" {
+			w = append(w, d)
+		}
+	}
+	return w
+}
+
+// adabasWarnings avisa lo que la simulación de STORE/UPDATE/DELETE no cubre.
+func (a *Analysis) adabasWarnings() {
+	var subs []string
+	for _, c := range a.Calls {
+		if c.Kind == "CALLNAT" && !slices.Contains(subs, c.Name) {
+			subs = append(subs, c.Name)
+		}
+	}
+	if len(subs) > 0 {
+		a.Warnings = append(a.Warnings, fmt.Sprintf("La simulación de Adabas cubre solo las grabaciones de este programa: si %s graba (STORE/UPDATE/DELETE), eso NO se simula y la prueba graba de verdad. Revisalo antes de correr.", strings.Join(subs, ", ")))
+	}
+	writes := a.Writes()
+	for _, w := range writes {
+		if w.DDM == "" {
+			continue
+		}
+		for _, r := range a.Adabas {
+			if r.DDM == w.DDM && r.Line > w.Line && (r.Statement == "READ" || r.Statement == "FIND" || r.Statement == "GET" || r.Statement == "HISTOGRAM") {
+				a.Warnings = append(a.Warnings, fmt.Sprintf("Graba %s (línea %d) y lo vuelve a leer (línea %d): las pruebas simulan la grabación, así que esa lectura no ve el cambio. Si un caso depende de eso, marcalo para escribir en Adabas.", w.DDM, w.Line, r.Line))
+				break
+			}
+		}
+	}
 }

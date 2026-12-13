@@ -19,9 +19,17 @@ type Config struct {
 	Command CommandConfig `json:"comando"`
 	Zowe    ZoweConfig    `json:"zowe"`
 	Online  OnlineConfig  `json:"online"`
+	Adabas  AdabasConfig  `json:"adabas"`
 	// Masks son expresiones regulares de lo que cambia en cada corrida (fecha, hora, número de
 	// página, JOBID): se reemplazan antes de comparar los reportes con la línea base.
 	Masks []string `json:"mascaras"`
+}
+
+// AdabasConfig dice cómo se prueban los programas que graban en Adabas. Por defecto los STORE,
+// UPDATE y DELETE se simulan: se corre una copia del programa que, en lugar de grabar, deja lo que
+// habría grabado en un work file. Solo los casos marcados "escribir en Adabas" graban de verdad.
+type AdabasConfig struct {
+	WorkFile int `json:"work_file_simulacion"` // work file de captura, por defecto 32
 }
 
 // OnlineConfig dice cómo se alimentan los INPUT cuando un online corre en batch (CMOBJIN).
@@ -47,6 +55,7 @@ func DefaultConfig() Config {
 		Command: CommandConfig{Args: []string{"./mi-programa", "{programa}"}, TimeoutSec: 120},
 		Zowe:    DefaultZowe(),
 		Online:  OnlineConfig{Delimiter: ",", KeyPrefix: "%K"},
+		Adabas:  AdabasConfig{WorkFile: 32},
 		Masks: []string{
 			`\b\d{2}/\d{2}/\d{2,4}\b`,  // fechas dd/mm/aa
 			`\b\d{2}:\d{2}(:\d{2})?\b`, // horas
@@ -74,6 +83,11 @@ type Job struct {
 	Inputs    []File
 	Outputs   []File // salidas esperadas (para pedirlas o asignar los datasets)
 	Reports   []int  // números de reporte (0 = CMPRINT)
+	// Adabas es "simulado" (corre la copia sin STORE/UPDATE/DELETE de Source), "real" (graba en
+	// Adabas) o "" (el programa no graba).
+	Adabas    string
+	Source    string // fuente simulado (para catalogarlo en la librería de prueba)
+	CaptureWF int    // work file donde la copia simulada deja lo que habría grabado
 }
 
 // Result es lo que devolvió la ejecución.
@@ -145,7 +159,8 @@ func (c *Command) Run(ctx context.Context, job Job) (Result, error) {
 	cmd.Dir = c.dir
 	cmd.Env = append(os.Environ(),
 		"NTL_PROGRAMA="+job.Program, "NTL_CASO="+job.CaseID,
-		"NTL_ENTRADA="+job.InputDir, "NTL_SALIDA="+job.OutputDir, "NTL_TIPO="+job.Kind)
+		"NTL_ENTRADA="+job.InputDir, "NTL_SALIDA="+job.OutputDir, "NTL_TIPO="+job.Kind,
+		"NTL_ADABAS="+job.Adabas, "NTL_FUENTE="+job.Source, fmt.Sprintf("NTL_ADABAS_WF=%d", job.CaptureWF))
 	out, err := cmd.CombinedOutput()
 	res := Result{Log: string(out), Outputs: map[string]string{}}
 	var exitErr *exec.ExitError
