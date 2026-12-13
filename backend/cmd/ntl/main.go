@@ -3,13 +3,13 @@
 //	ntl analizar FUENTE [-I carpeta] [-json]   analiza un programa y muestra los casos que generaría
 //	ntl importar FUENTE [DATA-AREAS...]        lo carga en la raíz de trabajo con sus casos
 //	ntl probar PROGRAMA [-casos ...] [-adabas simulado|real]  ejecuta y compara con la línea base
-//	ntl aprobar PROGRAMA CORRIDA -por NOMBRE   aprueba la corrida (pasa a ser la línea base)
-//	ntl reporte PROGRAMA CORRIDA [-o archivo]  genera el reporte Markdown (o .html, .zip)
+//	ntl aprobar PROGRAMA CORRIDA -por NOMBRE   fija las salidas de la corrida como línea base
+//	ntl reporte PROGRAMA CORRIDA [-o archivo]  genera el reporte Markdown (o el .zip con entradas y salidas)
 //	ntl preparar PROGRAMA -o CARPETA          arma entradas EBCDIC y JCL para el host, sin enviar nada
 //	ntl servir                                 levanta la interfaz web
 //
 // La raíz de trabajo es NTL_RAIZ (por defecto ./pruebas). Códigos de salida de "probar":
-// 0 todo pasó, 1 algún caso falló o dio error, 3 hay casos nuevos pendientes de aprobación.
+// 0 todo pasó, 1 algún caso falló o dio error, 3 hay casos nuevos sin línea base.
 package main
 
 import (
@@ -39,16 +39,21 @@ const usage = `ntl - pruebas de programas Natural/Adabas
 Uso:
   ntl analizar FUENTE [-I carpeta] [-json]    analiza y muestra los casos que generaría
   ntl importar FUENTE [DATA-AREAS...]         carga el programa y genera sus casos
-  ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real]
+  ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]
                                               ejecuta los casos y compara con la línea base
-  ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-comentario TEXTO] [-rechazar] [-casos C01,C02]
-  ntl reporte PROGRAMA CORRIDA [-o archivo.md|archivo.html|archivo.zip]
+  ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-casos C01,C02]
+                                              fija las salidas de la corrida como línea base
+  ntl reporte PROGRAMA CORRIDA [-o archivo.md|archivo.zip]
   ntl preparar PROGRAMA -o CARPETA [-casos C01,C02] [-hlq HLQ]
                                               arma entradas EBCDIC y JCL para el host, sin enviar nada
+  ntl precondiciones PROGRAMA [-fuente archivo.NSP] [-casos C01,C02] [-confirmar]
+                                              verifica en Adabas (solo lectura) los datos que piden los casos
+  ntl calibrar CARPETA [-v]                   analiza todos los fuentes de la carpeta y resume qué no reconoce
+                                              (solo muestra estadísticas; no guarda ni envía nada)
   ntl servir                                  interfaz web (http://127.0.0.1:8080)
 
 Raíz de trabajo: NTL_RAIZ (por defecto ./pruebas). La configuración está en <raíz>/ntl.json.
-Códigos de salida de "probar": 0 todo pasó · 1 falló algún caso · 3 hay casos nuevos para aprobar.
+Códigos de salida de "probar": 0 todo pasó · 1 falló algún caso · 3 hay casos nuevos sin línea base.
 `
 
 func main() {
@@ -73,6 +78,8 @@ func run(args []string) (int, error) {
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
+	case "calibrar":
+		return calibrar(rest)
 	case "analizar":
 		return analizar(rest)
 	case "servir":
@@ -93,6 +100,8 @@ func run(args []string) (int, error) {
 		return reporte(e, rest)
 	case "preparar":
 		return preparar(e, rest)
+	case "precondiciones":
+		return precondiciones(e, rest)
 	}
 	return 2, fmt.Errorf("comando desconocido %q\n\n%s", cmd, usage)
 }
@@ -204,16 +213,59 @@ func importar(e *engine.Engine, args []string) (int, error) {
 	for _, w := range p.Analysis.Warnings {
 		fmt.Println("⚠", w)
 	}
+	if im, _ := e.Impact(p.Name); im != nil && im.NewHash == p.SourceHash {
+		printImpact(im)
+	}
+	cv := casegen.Measure(p.Analysis, p.Cases, nil)
+	fmt.Printf("Cobertura: %d%% (%d/%d reglas con caso listo, %d/%d campos sin riesgo", cv.Percent, cv.RulesCovered, cv.Rules, cv.FieldsSafe, cv.Fields)
+	if len(cv.FieldsRisk) > 0 {
+		fmt.Printf("; con riesgo: %s", strings.Join(cv.FieldsRisk, ", "))
+	}
+	fmt.Println(")")
 	return 0, nil
+}
+
+func printImpact(im *engine.Impact) {
+	if im.Empty() {
+		fmt.Println("Cambió el fuente, sin impacto en reglas, campos ni casos.")
+		return
+	}
+	fmt.Println("Impacto del cambio de fuente:")
+	for _, r := range im.RulesChanged {
+		fmt.Printf("  ~ regla %s (línea %d): %s → %s\n", r.ID, r.Line, r.Before, r.After)
+	}
+	for _, r := range im.RulesAdded {
+		fmt.Printf("  + regla %s (línea %d): %s\n", r.ID, r.Line, r.After)
+	}
+	for _, r := range im.RulesRemoved {
+		fmt.Printf("  - regla %s: %s\n", r.ID, r.Before)
+	}
+	list := func(title string, xs []string) {
+		if len(xs) > 0 {
+			fmt.Printf("  %s:\n", title)
+			for _, x := range xs {
+				fmt.Println("    ", x)
+			}
+		}
+	}
+	list("campos nuevos", im.FieldsAdded)
+	list("campos quitados", im.FieldsRemoved)
+	list("campos modificados", im.FieldsChanged)
+	list("registros modificados", im.LayoutChanged)
+	list("casos nuevos", im.CasesAdded)
+	list("casos quitados", im.CasesRemoved)
+	list("casos manuales a revisar", im.CasesReview)
+	list("⚠ líneas base que ya no corresponden (volvé a ejecutar y fijar la línea base)", im.BaselineStale)
 }
 
 func probar(e *engine.Engine, args []string) (int, error) {
 	fs := flag.NewFlagSet("probar", flag.ContinueOnError)
 	casos := fs.String("casos", "", "casos a ejecutar")
 	adabas := fs.String("adabas", "", "simulado | real: si los STORE/UPDATE/DELETE graban en Adabas (por defecto, adabas.modo de ntl.json)")
-	pos, err := parse(fs, args)
+	confirmar := fs.Bool("confirmar", false, "confirma ejecutar en el mainframe (revisá antes el plan con ntl preparar)")
+	pos, err := parse(fs, args, "confirmar")
 	if err != nil || len(pos) != 1 {
-		return 2, errors.New("uso: ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real]")
+		return 2, errors.New("uso: ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]")
 	}
 	var ids []string
 	if *casos != "" {
@@ -221,7 +273,7 @@ func probar(e *engine.Engine, args []string) (int, error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	r, err := e.RunCasesWith(ctx, strings.ToUpper(pos[0]), ids, engine.RunOptions{Adabas: *adabas})
+	r, err := e.RunCasesWith(ctx, strings.ToUpper(pos[0]), ids, engine.RunOptions{Adabas: *adabas, HostConfirmed: *confirmar})
 	if err != nil {
 		return 2, err
 	}
@@ -260,7 +312,7 @@ func probar(e *engine.Engine, args []string) (int, error) {
 	case s.Failed > 0 || s.Errors > 0:
 		return 1, nil
 	case s.New > 0:
-		fmt.Printf("Hay casos nuevos: revisalos y aprobalos con  ntl aprobar %s %s -por \"Nombre\"\n", r.Program, r.ID)
+		fmt.Printf("Hay casos nuevos: si las salidas son correctas, fijalas como línea base con  ntl aprobar %s %s -por \"Nombre\"\n", r.Program, r.ID)
 		return 3, nil
 	}
 	return 0, nil
@@ -268,34 +320,28 @@ func probar(e *engine.Engine, args []string) (int, error) {
 
 func aprobar(e *engine.Engine, args []string) (int, error) {
 	fs := flag.NewFlagSet("aprobar", flag.ContinueOnError)
-	by := fs.String("por", "", "quién aprueba")
-	comment := fs.String("comentario", "", "comentario")
-	reject := fs.Bool("rechazar", false, "rechazar en vez de aprobar")
+	by := fs.String("por", "", "quién fija la línea base")
 	casos := fs.String("casos", "", "casos (por defecto todos)")
-	pos, err := parse(fs, args, "rechazar")
+	pos, err := parse(fs, args)
 	if err != nil || len(pos) != 2 {
-		return 2, errors.New("uso: ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-comentario TEXTO] [-rechazar]")
-	}
-	decision := "aprobado"
-	if *reject {
-		decision = "rechazado"
+		return 2, errors.New("uso: ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-casos C01,C02]")
 	}
 	var ids []string
 	if *casos != "" {
 		ids = strings.Split(*casos, ",")
 	}
-	r, err := e.Approve(strings.ToUpper(pos[0]), pos[1], decision, *by, *comment, ids)
+	r, err := e.Approve(strings.ToUpper(pos[0]), pos[1], "aprobado", *by, "", ids)
 	if err != nil {
 		return 2, err
 	}
 	last := r.Approvals[len(r.Approvals)-1]
-	fmt.Printf("Corrida %s %s por %s (%d casos).\n", r.ID, last.Decision, last.By, len(last.Cases))
+	fmt.Printf("Línea base fijada desde la corrida %s por %s (%d casos).\n", r.ID, last.By, len(last.Cases))
 	return 0, nil
 }
 
 func reporte(e *engine.Engine, args []string) (int, error) {
 	fs := flag.NewFlagSet("reporte", flag.ContinueOnError)
-	out := fs.String("o", "", "archivo de salida (.md, .html o .zip; por defecto .md)")
+	out := fs.String("o", "", "archivo de salida (.md o .zip; por defecto .md)")
 	pos, err := parse(fs, args)
 	if err != nil || len(pos) != 2 {
 		return 2, errors.New("uso: ntl reporte PROGRAMA CORRIDA [-o archivo]")
@@ -313,8 +359,6 @@ func reporte(e *engine.Engine, args []string) (int, error) {
 	switch ext := strings.ToLower(filepath.Ext(*out)); ext {
 	case ".zip":
 		err = report.Zip(w, e, prog, pos[1])
-	case ".html", ".htm":
-		err = report.HTML(w, e, prog, pos[1])
 	default:
 		if *out == "" {
 			err = report.Markdown(w, e, prog, pos[1])
@@ -425,4 +469,52 @@ func preparar(e *engine.Engine, args []string) (int, error) {
 	}
 	fmt.Print(b.String())
 	return 0, os.WriteFile(filepath.Join(*outDir, "LEEME.txt"), []byte(b.String()), 0o644)
+}
+
+func precondiciones(e *engine.Engine, args []string) (int, error) {
+	fs := flag.NewFlagSet("precondiciones", flag.ContinueOnError)
+	fuente := fs.String("fuente", "", "escribe el programa de verificación en este archivo y no ejecuta nada")
+	casos := fs.String("casos", "", "casos a verificar")
+	confirmar := fs.Bool("confirmar", false, "confirma ejecutar la verificación en el mainframe")
+	pos, err := parse(fs, args, "confirmar")
+	if err != nil || len(pos) != 1 {
+		return 2, errors.New("uso: ntl precondiciones PROGRAMA [-fuente archivo.NSP] [-casos C01,C02] [-confirmar]")
+	}
+	prog := strings.ToUpper(pos[0])
+	var ids []string
+	if *casos != "" {
+		ids = strings.Split(*casos, ",")
+	}
+	src, checks, err := e.VerifierPlan(prog, ids)
+	if err != nil {
+		return 2, err
+	}
+	if *fuente != "" {
+		if err := os.WriteFile(*fuente, []byte(src), 0o644); err != nil {
+			return 2, err
+		}
+		fmt.Printf("Programa de verificación (solo lectura, %d chequeos) en %s. Catalogalo como %s en la librería de prueba.\n", len(checks), *fuente, engine.VerifyProgram)
+		return 0, nil
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	v, err := e.VerifyPreconditions(ctx, prog, ids, engine.RunOptions{HostConfirmed: *confirmar})
+	if err != nil {
+		return 2, err
+	}
+	if v.Error != "" {
+		return 2, errors.New(v.Error)
+	}
+	code := 0
+	for _, r := range v.Results {
+		mark, n := "✔", "?"
+		if r.Count != nil {
+			n = fmt.Sprint(*r.Count)
+		}
+		if !r.OK {
+			mark, code = "✖", 1
+		}
+		fmt.Printf("%s %s: hay %s · casos %s\n", mark, r.Check, n, strings.Join(r.Cases, ", "))
+	}
+	return code, nil
 }

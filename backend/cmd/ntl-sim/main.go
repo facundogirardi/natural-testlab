@@ -13,6 +13,8 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -30,6 +32,8 @@ func main() {
 		rc, err = ctas0020(in, out)
 	case "CLIM0100":
 		rc, err = clim0100(in, out)
+	case "NTLVERIF":
+		rc, err = verificar(out)
 	default:
 		err = fmt.Errorf("el simulador no conoce el programa %s (solo CTAS0020 y CLIM0100)", os.Args[1])
 	}
@@ -341,4 +345,30 @@ func grabar(out, op, vista string, c *cliente, nro string) error {
 		fmt.Fprintf(f, "%s;%d;%s;%s;%s\n", op, opn, vista, kv[0], kv[1])
 	}
 	return nil
+}
+
+// verificar simula el programa de verificación de precondiciones: cuenta en la base simulada
+// los registros de cada FIND NUMBER del fuente generado.
+func verificar(out string) (int, error) {
+	src, err := os.ReadFile(os.Getenv("NTL_FUENTE"))
+	if err != nil {
+		return 16, err
+	}
+	f, w, err := create(out, "CMWKF01.txt")
+	if err != nil {
+		return 16, err
+	}
+	defer f.Close()
+	re := regexp.MustCompile(`(?m)^F(\d+)\. FIND NUMBER \S+ WITH (\S+) = '?([^'\r\n]*)'?`)
+	for _, m := range re.FindAllStringSubmatch(string(src), -1) {
+		n, _ := strconv.Atoi(m[1])
+		cnt := 0
+		if m[2] == "NRO-CLIENTE" {
+			if _, ok := clientes[strings.TrimLeft(m[3], "0")]; ok {
+				cnt = 1
+			}
+		}
+		fmt.Fprintf(w, "%04d%010d\n", n, cnt)
+	}
+	return 0, w.Flush()
 }

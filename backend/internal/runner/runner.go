@@ -124,7 +124,7 @@ func New(cfg Config, root string) (Runner, error) {
 		}
 		return &Command{cfg: cfg.Command, dir: dir}, nil
 	case "zowe":
-		return NewZowe(cfg.Zowe, cfg.Online, execCmd)
+		return NewZowe(cfg.Zowe, cfg.Online, execWithEnv(cfg.Zowe.Env))
 	}
 	return nil, fmt.Errorf("runner %q desconocido (usar comando o zowe)", cfg.Runner)
 }

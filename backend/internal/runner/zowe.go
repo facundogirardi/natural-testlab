@@ -16,21 +16,24 @@ import (
 	"time"
 )
 
-// ZoweConfig ejecuta los casos en el mainframe con Zowe CLI (z/OSMF): sube las entradas a
+// ZoweConfig ejecuta los casos en el mainframe con Zowe CLI (z/OSMF o el plugin RSE): sube las entradas a
 // datasets, hace submit de un JCL con NATBATCH, espera y baja las salidas.
 type ZoweConfig struct {
-	Zowe       string   `json:"zowe"`              // ejecutable (por defecto "zowe")
-	ExtraArgs  []string `json:"args_extra"`        // p. ej. ["--zosmf-profile", "desa"]
-	HLQ        string   `json:"hlq"`               // calificador de los datasets de prueba: USUARIO.NTL
-	JobCard    []string `json:"job_card"`          // líneas de la tarjeta JOB (el nombre del job se reemplaza en {job})
-	Steplib    []string `json:"steplib"`           // librerías de carga de Natural
-	NatBatch   string   `json:"natbatch"`          // programa del EXEC (NATBATCH, o el nucleus de la instalación)
-	NatParm    string   `json:"parm"`              // PARM del EXEC (parámetros dinámicos de Natural)
-	Library    string   `json:"libreria"`          // librería Natural donde está el programa (LOGON)
-	SimLibrary string   `json:"libreria_simulada"` // librería de prueba donde se cataloga la copia con Adabas simulado
-	CodePage   string   `json:"code_page"`         // cp037 por defecto
-	Space      string   `json:"space"`             // SPACE de las salidas: (TRK,(15,15),RLSE)
-	TimeoutSec int      `json:"timeout_seg"`       // espera del job
+	Zowe       string              `json:"zowe"`              // ejecutable (por defecto "zowe")
+	API        string              `json:"api"`               // zosmf (por defecto) | rse (plugin RSE API)
+	Commands   map[string][]string `json:"comandos"`          // redefine operaciones (ver HostOps)
+	Env        map[string]string   `json:"entorno"`           // variables para la CLI (p. ej. NO_PROXY)
+	ExtraArgs  []string            `json:"args_extra"`        // p. ej. ["--zosmf-profile", "desa"]
+	HLQ        string              `json:"hlq"`               // calificador de los datasets de prueba: USUARIO.NTL
+	JobCard    []string            `json:"job_card"`          // líneas de la tarjeta JOB (el nombre del job se reemplaza en {job})
+	Steplib    []string            `json:"steplib"`           // librerías de carga de Natural
+	NatBatch   string              `json:"natbatch"`          // programa del EXEC (NATBATCH, o el nucleus de la instalación)
+	NatParm    string              `json:"parm"`              // PARM del EXEC (parámetros dinámicos de Natural)
+	Library    string              `json:"libreria"`          // librería Natural donde está el programa (LOGON)
+	SimLibrary string              `json:"libreria_simulada"` // librería de prueba donde se cataloga la copia con Adabas simulado
+	CodePage   string              `json:"code_page"`         // cp037 por defecto
+	Space      string              `json:"space"`             // SPACE de las salidas: (TRK,(15,15),RLSE)
+	TimeoutSec int                 `json:"timeout_seg"`       // espera del job
 }
 
 // DefaultZowe es una configuración de ejemplo: hay que adaptarla a la instalación.
@@ -65,6 +68,7 @@ func execCmd(ctx context.Context, name string, args ...string) ([]byte, error) {
 // Zowe es el runner de mainframe.
 type Zowe struct {
 	cfg    ZoweConfig
+	ops    map[string][]string
 	online OnlineConfig
 	exec   Exec
 }
@@ -89,10 +93,18 @@ func NewZowe(cfg ZoweConfig, online OnlineConfig, ex Exec) (*Zowe, error) {
 	case len(cfg.JobCard) == 0, cfg.Library == "", cfg.NatBatch == "":
 		return nil, errors.New("configurá zowe.job_card, zowe.libreria y zowe.natbatch en ntl.json")
 	}
-	return &Zowe{cfg: cfg, online: online, exec: ex}, nil
+	if cfg.API != "" && hostOps[cfg.API] == nil {
+		return nil, fmt.Errorf("zowe.api %q desconocida: usá zosmf o rse", cfg.API)
+	}
+	return &Zowe{cfg: cfg, online: online, exec: ex, ops: HostOps(cfg)}, nil
 }
 
-func (z *Zowe) Name() string     { return "mainframe (Zowe CLI)" }
+func (z *Zowe) Name() string {
+	if z.cfg.API == "rse" {
+		return "mainframe (Zowe RSE)"
+	}
+	return "mainframe (Zowe z/OSMF)"
+}
 func (z *Zowe) Mode() string     { return "ebcdic" }
 func (z *Zowe) CodePage() string { return z.cfg.CodePage }
 
@@ -204,19 +216,18 @@ func (z *Zowe) Run(ctx context.Context, job Job) (Result, error) {
 			continue
 		}
 		ds := z.DSN(job, f.DD)
-		_, _ = z.zowe(ctx, "zos-files", "delete", "data-set", ds, "--for-sure") // puede no existir
-		if _, err := z.zowe(ctx, "zos-files", "create", "data-set-sequential", ds,
-			"--record-format", "FB", "--record-length", strconv.Itoa(max(f.LRECL, 1)), "--size", "15TRK"); err != nil {
+		_, _ = z.op(ctx, "borrar", map[string]string{"ds": ds}) // puede no existir
+		if _, err := z.op(ctx, "crear", map[string]string{"ds": ds, "lrecl": strconv.Itoa(max(f.LRECL, 1))}); err != nil {
 			return res, err
 		}
-		if _, err := z.zowe(ctx, "zos-files", "upload", "file-to-data-set", f.Path, ds, "--binary"); err != nil {
+		if _, err := z.op(ctx, "subir", map[string]string{"file": f.Path, "ds": ds}); err != nil {
 			return res, err
 		}
 		fmt.Fprintf(&log, "subido %s → %s\n", filepath.Base(f.Path), ds)
 	}
 	for _, f := range job.Outputs {
 		if strings.HasPrefix(f.DD, "CMWKF") {
-			_, _ = z.zowe(ctx, "zos-files", "delete", "data-set", z.DSN(job, f.DD), "--for-sure")
+			_, _ = z.op(ctx, "borrar", map[string]string{"ds": z.DSN(job, f.DD)})
 		}
 	}
 
@@ -228,21 +239,15 @@ func (z *Zowe) Run(ctx context.Context, job Job) (Result, error) {
 	if err := os.WriteFile(jclPath, []byte(jcl), 0o644); err != nil {
 		return res, err
 	}
-	out, err := z.zowe(ctx, "zos-jobs", "submit", "local-file", jclPath, "--wait-for-output", "--response-format-json")
+	out, err := z.op(ctx, "submit", map[string]string{"jcl": jclPath})
 	if err != nil {
 		return res, err
 	}
-	var sub struct {
-		Data struct {
-			JobID   string `json:"jobid"`
-			RetCode string `json:"retcode"`
-		} `json:"data"`
+	jobID, rc := parseSubmit(out)
+	if jobID == "" {
+		return res, fmt.Errorf("no se encontró el JOBID en la respuesta del submit: %.300s", out)
 	}
-	if err := json.Unmarshal(out, &sub); err != nil {
-		return res, fmt.Errorf("respuesta de zowe inesperada: %w", err)
-	}
-	res.JobID = sub.Data.JobID
-	rc := strings.ToUpper(sub.Data.RetCode)
+	res.JobID = jobID
 	switch {
 	case ccRe.MatchString(rc):
 		res.RC, _ = strconv.Atoi(ccRe.FindStringSubmatch(rc)[1])
@@ -254,21 +259,16 @@ func (z *Zowe) Run(ctx context.Context, job Job) (Result, error) {
 	fmt.Fprintf(&log, "job %s: %s\n", res.JobID, rc)
 
 	// spool: CMPRINT, CMPRTnn y el log del job
-	out, err = z.zowe(ctx, "zos-jobs", "list", "spool-files-by-jobid", res.JobID, "--response-format-json")
+	out, err = z.op(ctx, "spool", map[string]string{"jobid": res.JobID})
 	if err == nil {
-		var sp struct {
-			Data []struct {
-				ID     int    `json:"id"`
-				DDName string `json:"ddname"`
-			} `json:"data"`
-		}
+		var sp any
 		_ = json.Unmarshal(out, &sp)
-		for _, f := range sp.Data {
+		for _, f := range findSpool(sp) {
 			want := f.DDName == "CMPRINT" || strings.HasPrefix(f.DDName, "CMPRT") || f.DDName == "JESMSGLG" || f.DDName == "JESYSMSG"
 			if !want {
 				continue
 			}
-			txt, err := z.zowe(ctx, "zos-jobs", "view", "spool-file-by-id", res.JobID, strconv.Itoa(f.ID))
+			txt, err := z.op(ctx, "ver_spool", map[string]string{"jobid": res.JobID, "id": f.ID})
 			if err != nil {
 				fmt.Fprintf(&log, "no se pudo bajar %s: %v\n", f.DDName, err)
 				continue
@@ -285,7 +285,7 @@ func (z *Zowe) Run(ctx context.Context, job Job) (Result, error) {
 			continue
 		}
 		p := filepath.Join(job.OutputDir, f.DD+".bin")
-		if _, err := z.zowe(ctx, "zos-files", "download", "data-set", z.DSN(job, f.DD), "--binary", "--file", p); err != nil {
+		if _, err := z.op(ctx, "bajar", map[string]string{"ds": z.DSN(job, f.DD), "file": p}); err != nil {
 			fmt.Fprintf(&log, "no se pudo bajar %s (¿el paso no llegó a crearlo?): %v\n", f.DD, err)
 			continue
 		}

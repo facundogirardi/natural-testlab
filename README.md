@@ -6,9 +6,10 @@ Le das el fuente de un programa y el testlab:
 
 1. **Lo analiza**: el `DEFINE DATA` (con sus data areas), qué lee (work files, `INPUT`, mapas, parámetros), qué graba (work files, reportes, Adabas) y **cada validación** (`IF`, `DECIDE`, `MASK`, `ACCEPT/REJECT`, `IF NO RECORDS FOUND`) con lo que provoca (`REINPUT`, `TERMINATE`, rechazos, mensajes).
 2. **Genera los casos de prueba para todas las validaciones**, con sus archivos de entrada: el camino normal, cada regla, los dos lados de cada límite, cada condición de un `AND` por separado, cada forma de romper una máscara, el archivo vacío y un lote completo. Lo esperado sale del fuente.
-3. **Los ejecuta** en el mainframe (Zowe CLI) o con un comando local. Por defecto **no graba en Adabas**: los `STORE`/`UPDATE`/`DELETE` se simulan y queda registrado lo que se habría grabado.
-4. Arma un **reporte en Markdown** con qué se probó, las entradas, las salidas y las verificaciones, y al lado una **carpeta de evidencia** con los archivos que leyó y grabó el programa en cada caso (originales y en CSV).
-5. Lo que el usuario **aprueba** queda como **línea base**. Después de un cambio se corren los mismos casos y cada salida se compara campo por campo: cualquier cambio de comportamiento queda marcado.
+3. **Detecta los campos que el programa no valida** y que lo pueden romper (numéricos usados en cuentas sin `IS (N..)`, claves de búsqueda en Adabas, fechas sin `MASK`) y genera casos de **robustez** con datos inválidos: letras en un numérico, blancos, fechas inexistentes.
+4. **Los ejecuta** en el mainframe (Zowe CLI por RSE o z/OSMF, siempre con confirmación) o con un comando local. Por defecto **no graba en Adabas**: los `STORE`/`UPDATE`/`DELETE` se simulan y queda registrado lo que se habría grabado. Las precondiciones de Adabas se pueden verificar antes con un programa de solo lectura.
+5. Arma un **reporte en Markdown** con la cobertura, qué se probó, las entradas, las salidas y las verificaciones, y un **paquete .zip** con los archivos que leyó y grabó el programa en cada caso (originales y en CSV). La conformidad del usuario se gestiona por mail con esos dos archivos.
+6. Las salidas correctas se fijan como **línea base**. Después de un cambio se reimporta el fuente (el testlab muestra el **impacto**: reglas, campos y casos que cambiaron), se corren los mismos casos y cada salida se compara campo por campo.
 
 ```
 fuente .NSP + data areas ──▶ análisis ──▶ casos + archivos de entrada
@@ -18,10 +19,10 @@ fuente .NSP + data areas ──▶ análisis ──▶ casos + archivos de entra
                                                │
               ┌────────────────────────────────┴───────────────┐
      sin línea base: NUEVO                          con línea base: PASÓ / FALLÓ
-     el usuario revisa y aprueba ──▶ línea base     (diferencias campo por campo)
+     salidas correctas ──▶ línea base               (diferencias campo por campo)
                                                │
                                                ▼
-                            reporte.md + carpeta de evidencia
+                     reporte.md + paquete .zip (entradas y salidas) ──▶ conformidad por mail
 ```
 
 > Los fuentes de `ejemplos/fuentes` y todos los datos de prueba son ficticios.
@@ -32,10 +33,15 @@ fuente .NSP + data areas ──▶ análisis ──▶ casos + archivos de entra
 - [Tutorial: un batch de punta a punta](#tutorial-un-batch-de-punta-a-punta)
 - [Ejemplo online con Adabas](#ejemplo-online-con-adabas)
 - [Qué casos genera](#qué-casos-genera)
+- [Campos sin validar y casos de robustez](#campos-sin-validar-y-casos-de-robustez)
+- [Cobertura](#cobertura)
+- [Impacto de un cambio de fuente](#impacto-de-un-cambio-de-fuente)
 - [Editar casos y agregar casos propios](#editar-casos-y-agregar-casos-propios)
 - [Adabas: simulado o real](#adabas-simulado-o-real)
+- [Precondiciones de Adabas](#precondiciones-de-adabas)
 - [Reporte y evidencia](#reporte-y-evidencia)
 - [Ejecutar en el mainframe](#ejecutar-en-el-mainframe)
+- [Calibrar el analizador con tus fuentes](#calibrar-el-analizador-con-tus-fuentes)
 - [Línea de comandos](#línea-de-comandos)
 - [Configuración (`ntl.json`)](#configuración-ntljson)
 - [Usarlo en un pipeline o en el control de pases](#usarlo-en-un-pipeline-o-en-el-control-de-pases)
@@ -81,7 +87,7 @@ Reglas (8):
   R3   línea 35   [entrada] IF #IMPORTE <= 0
   R4   línea 41   [entrada] IF #IMPORTE > 1000000
   ...
-Casos (16):
+Casos (18):
   C01 vacio        Archivo de entrada vacío
   C02 nominal      Registro válido (camino normal)
   C03 regla        Validación R1: #CUENTA = (blanco)
@@ -93,6 +99,8 @@ Casos (16):
   C09 regla        Regla R4: #IMPORTE = 1000000.01
   C10 limite       Límite de #IMPORTE > 1000000: #IMPORTE = 1000000 (no se tiene que cumplir)
   ...
+  C17 robustez     Campo sin validar #IMPORTE: dato no numérico (letras)
+  C18 robustez     Campo sin validar #IMPORTE: campo en blancos
 ```
 
 `analizar` no guarda nada: sirve para mirar antes de importar. Con `-json` da el análisis y los casos completos.
@@ -101,7 +109,8 @@ Casos (16):
 
 ```bash
 go run ./cmd/ntl importar ../ejemplos/fuentes/CTAS0020.NSP ../ejemplos/fuentes/CTAS020L.NSL
-# CTAS0020 importado: batch, 16 casos, 8 reglas.
+# CTAS0020 importado: batch, 18 casos, 8 reglas.
+# Cobertura: 100% (8/8 reglas con caso listo, 3/4 campos sin riesgo; con riesgo: #IMPORTE)
 ```
 
 Si el programa usa data areas (`LOCAL USING CTAS020L`), pasalas en el mismo comando.
@@ -113,17 +122,17 @@ go run ./cmd/ntl probar CTAS0020
 ```
 
 ```
-Corrida 20261213-103000 · comando local · 16 casos
+Corrida 20261213-103000 · comando local · 18 casos
 
   NUEVO    C01  Archivo de entrada vacío
   NUEVO    C02  Registro válido (camino normal)
   ...
-Pasaron 0 · fallaron 0 · error 0 · nuevos 16 · omitidos 0
+Pasaron 0 · fallaron 0 · error 0 · nuevos 18 · omitidos 0
 Reporte: ntl reporte CTAS0020 20261213-103000 -o CTAS0020-20261213-103000.md
-Hay casos nuevos: revisalos y aprobalos con  ntl aprobar CTAS0020 20261213-103000 -por "Nombre"
+Hay casos nuevos: si las salidas son correctas, fijalas como línea base con  ntl aprobar CTAS0020 20261213-103000 -por "Nombre"
 ```
 
-La primera vez todo sale **NUEVO**: todavía no hay nada aprobado contra qué comparar. Igual se controla lo que se deriva del fuente (el mensaje de rechazo, el work file donde tiene que caer el registro, el RC).
+La primera vez todo sale **NUEVO**: todavía no hay línea base contra qué comparar. Igual se controla lo que se deriva del fuente (el mensaje de rechazo, el work file donde tiene que caer el registro, el RC).
 
 ### 4. Generar el reporte y la evidencia
 
@@ -134,15 +143,15 @@ go run ./cmd/ntl reporte CTAS0020 20261213-103000 -o CTAS0020-20261213-103000.md
 
 Deja el reporte en Markdown y, al lado, la carpeta `CTAS0020-20261213-103000-evidencia/` con las entradas y salidas de cada caso (ver [Reporte y evidencia](#reporte-y-evidencia)).
 
-### 5. Revisar y aprobar
+### 5. Mandar al usuario y fijar la línea base
 
-Quien conoce el negocio revisa el reporte y da el OK:
+El reporte `.md` y el paquete `.zip` (`-o CTAS0020-20261213-103000.zip`) se mandan por mail al usuario para su conformidad. Cuando las salidas son correctas, se fijan como **línea base**:
 
 ```bash
-go run ./cmd/ntl aprobar CTAS0020 20261213-103000 -por "Ana Gómez" -comentario "Revisado con el usuario"
+go run ./cmd/ntl aprobar CTAS0020 20261213-103000 -por "Ana Gómez"
 ```
 
-También se puede aprobar caso por caso (`-casos C01,C03`) o rechazar (`-rechazar`). Lo aprobado pasa a ser la **línea base**.
+También se puede fijar caso por caso (`-casos C01,C03`).
 
 ### 6. Cambiar el programa y detectar la regresión
 
@@ -160,7 +169,7 @@ NTL_SIM_BUG=1 go run ./cmd/ntl probar CTAS0020
            ✖ reporte 1 (CMPRT01) distinto de la línea base
            ✖ work file de salida 2 (#A-CUENTA, #A-TIPO, #A-IMPORTE, #A-MARCA) distinto de la línea base
 
-Pasaron 15 · fallaron 1 · error 0 · nuevos 0 · omitidos 0
+Pasaron 17 · fallaron 1 · error 0 · nuevos 0 · omitidos 0
 ```
 
 El caso de valor límite atrapa el cambio, y el reporte muestra la diferencia campo por campo contra la línea base (`#A-MARCA` pasa de blanco a `A`). `ntl probar` termina con código 1.
@@ -171,7 +180,7 @@ El caso de valor límite atrapa el cambio, y el reporte muestra la diferencia ca
 STATIC_DIR=../frontend/dist go run ./cmd/ntl servir      # http://127.0.0.1:8080
 ```
 
-En la web se importan fuentes, se ven el análisis y los casos, se editan casos, se ejecuta (todos o los seleccionados, eligiendo Adabas simulado o real), se revisa cada salida contra la línea base y se aprueba. Desde una corrida se descarga el reporte `.md`, el HTML imprimible o el paquete `.zip` con todo.
+En la web se importan fuentes, se ven el análisis (con los campos de entrada y qué valida el programa de cada uno, y las precondiciones de Adabas), la cobertura, el impacto del último cambio de fuente y los casos; se editan casos, se ejecuta (todos o los seleccionados, eligiendo Adabas simulado o real), se revisa cada salida contra la línea base y se fija la línea base. Desde una corrida se descarga el reporte `.md` y el paquete `.zip` con las entradas y salidas.
 
 ## Ejemplo online con Adabas
 
@@ -207,12 +216,63 @@ Para cada validación que depende de la entrada, el testlab arma todos estos cas
 | `formato` | Cada `MASK`: un valor que la cumple y uno por cada forma de romperla | `MASK (YYYYMMDD)`: mes 13, día 32, 31 de abril, vacío |
 | `lote` | Todos los registros juntos (totales, contadores, cortes) y, si hay `TERMINATE`, un lote solo con rechazados | `TERMINATE 8` |
 | `precondicion` | Reglas sobre datos de Adabas (`IF NO RECORDS FOUND`, campos de la vista): dicen qué tiene que existir en la base de prueba | "En CLIENTES NO debe existir NRO-CLIENTE = 99999999" |
+| `robustez` | Campos que el programa no valida y lo pueden romper: datos inválidos de a uno (ver abajo) | `#IMPORTE` con letras · `#FECHA = 20260230` |
 
-Lo esperado se deriva del fuente: el texto del `REINPUT` o del `MOVE` al campo de mensaje, el work file donde cae el registro, el RC del `TERMINATE`. Lo que no se puede deducir queda en **"A verificar por el usuario"** y se valida al aprobar.
+Lo esperado se deriva del fuente: el texto del `REINPUT` o del `MOVE` al campo de mensaje, el work file donde cae el registro, el RC del `TERMINATE`. Lo que no se puede deducir queda en **"A verificar"** en el reporte.
 
 Si un valor no se puede calcular (por ejemplo, un `VALUE #V-PERIODO(1)` contra un vector que arma el programa), el caso queda **a completar** y no se ejecuta hasta que alguien carga el dato.
 
-El analizador entiende los estilos habituales: prefijo `#` o `Ñ`, `REDEFINE` en el nivel estándar (`1 REDEFINE #X`), `DECIDE ... VALUE` contra campos calculados, batch con `INPUT` sin mapa (parámetros por `CMOBJIN`) y máscaras con separadores (`MASK (DD/MM/YYYY)`).
+El analizador entiende los estilos habituales: prefijo `#` o `Ñ`, `REDEFINE` en el nivel estándar (`1 REDEFINE #X`), `DECIDE ... VALUE` contra campos calculados, batch con `INPUT` sin mapa (parámetros por `CMOBJIN`), asignaciones `#X := valor` y máscaras con separadores (`MASK (DD/MM/YYYY)`).
+
+## Campos sin validar y casos de robustez
+
+Los casos de arriba prueban **lo que el programa valida**. Además, el testlab revisa cada campo de entrada (work file, pantalla o parámetro) para encontrar **lo que no valida** y lo puede romper:
+
+| Riesgo | Cuándo | Casos de robustez |
+|---|---|---|
+| Numérico sin control de formato usado en cuentas | `ADD #IMPORTE ...` sin `IF #IMPORTE IS (N..)` | letras (`AAA`) y blancos: un S0C7 / NAT1305 |
+| Numérico sin control de formato usado en comparaciones | `IF #IMPORTE > 0` sin `IS` | letras y blancos |
+| Clave de búsqueda en Adabas sin validar | `FIND ... WITH NRO-CLIENTE = #NRO` sin ninguna regla sobre `#NRO` | blancos, cero, valor máximo, caracteres especiales |
+| Fecha sin `MASK` que se usa | `#FECHA` se mueve o compara sin `MASK (YYYYMMDD)` | mes 13, 30 de febrero, ceros |
+
+Los campos que el programa recibe pero **no usa** (o solo copia) no son un riesgo y no generan casos. Los datos inválidos se graban **crudos** en el registro (por ejemplo, letras en un campo zonado), tal como llegarían de un archivo corrupto. Lo esperado en un caso de robustez es que el programa **no cancele**: si cancela, falta una validación; si acepta el dato, el usuario decide si es correcto.
+
+En la web, la pestaña **Análisis** muestra la tabla "Campos de entrada y validación" (qué reglas controlan cada campo, si tiene control de formato, en qué líneas se usa en cuentas y el riesgo). El reporte lista los campos con riesgo.
+
+## Cobertura
+
+Cada programa muestra un porcentaje de cobertura: **reglas con al menos un caso listo para correr** más **campos de entrada sin riesgo o probados con datos inválidos**, sobre el total. Se ve en la lista de programas, en la cabecera del programa (con el detalle de reglas sin casos o con casos a completar) y en el reporte de cada corrida, junto con cuántas reglas se ejercitaron en esa corrida.
+
+## Impacto de un cambio de fuente
+
+Al reimportar un programa con un fuente distinto, el testlab compara contra el análisis anterior y muestra:
+
+- reglas nuevas, quitadas y modificadas (misma posición, otra condición: `IF #IMPORTE > 1000000` → `> 2000000`);
+- campos nuevos, quitados o con otro formato, y registros de entrada con otro largo;
+- casos generados nuevos y quitados, y casos manuales que tocan una regla o un campo que cambió;
+- **líneas base que ya no corresponden** porque el caso con ese número ahora es otro o cambió su entrada: hay que volver a ejecutar y fijar la línea base.
+
+```
+$ ntl importar CTAS0020.NSP CTAS020L.NSL        # con el límite cambiado a 2000000
+CTAS0020 importado: batch, 18 casos, 8 reglas.
+Impacto del cambio de fuente:
+  ~ regla R4 (línea 41): IF #IMPORTE > 1000000 → IF #IMPORTE > 2000000
+  casos nuevos:
+     C09 Regla R4: #IMPORTE = 2000000.01
+     C10 Límite de #IMPORTE > 2000000: #IMPORTE = 2000000 (no se tiene que cumplir)
+     C11 Límite de #IMPORTE > 2000000: #IMPORTE = 1999999.99 (no se tiene que cumplir)
+  casos quitados:
+     C09 Regla R4: #IMPORTE = 1000000.01
+     ...
+  ⚠ líneas base que ya no corresponden (volvé a ejecutar y fijar la línea base):
+     C09 (ahora: Regla R4: #IMPORTE = 2000000.01)
+     C10 (ahora: Límite de #IMPORTE > 2000000: #IMPORTE = 2000000 (no se tiene que cumplir))
+     C11 (ahora: Límite de #IMPORTE > 2000000: #IMPORTE = 1999999.99 (no se tiene que cumplir))
+     C16 (ahora: Lote completo (8 registros))
+Cobertura: 100% (8/8 reglas con caso listo, 3/4 campos sin riesgo; con riesgo: #IMPORTE)
+```
+
+En la web aparece como un recuadro arriba de las pestañas del programa.
 
 ## Editar casos y agregar casos propios
 
@@ -261,7 +321,7 @@ Si el programa cambia y se vuelve a importar, los casos **editados y manuales se
 | Web | selector **Adabas: simulado / real** junto a "Ejecutar" (pide confirmación para real) | esa corrida |
 | Caso | `"adabas_real": true` con `"adabas_motivo"` obligatorio (en la web: "Escribir en Adabas de verdad") | solo ese caso, aunque la corrida sea simulada |
 
-El modo queda registrado en la corrida y en el reporte ("Adabas: simulado" o "⚠ Adabas: REAL"). Si la línea base se aprobó en un modo y la corrida es en el otro, la captura del simulado no cuenta como diferencia.
+El modo queda registrado en la corrida y en el reporte ("Adabas: simulado" o "⚠ Adabas: REAL"). Si la línea base se fijó en un modo y la corrida es en el otro, la captura del simulado no cuenta como diferencia.
 
 Cuándo conviene grabar de verdad: cuando el caso depende de volver a leer lo que grabó. El análisis avisa cuando el programa lee un archivo después de grabarlo y cuando hace `CALLNAT` (lo que graben los subprogramas **no** se simula).
 
@@ -269,15 +329,34 @@ Lo que no se puede simular da error en vez de grabar: programas en modo reporte 
 
 En el mainframe la copia simulada se cataloga en una librería de prueba (`zowe.libreria_simulada`) y el job hace `LOGON` a esa librería.
 
+## Precondiciones de Adabas
+
+Los casos que leen Adabas necesitan datos en la base de prueba: que exista el cliente del camino normal, que **no** exista el del caso de registro inexistente. Cada caso lleva esas precondiciones en forma verificable, y el testlab genera un programa Natural de **solo lectura** (`NTLVERIF`: un `FIND NUMBER` por chequeo, sin `STORE`/`UPDATE`/`DELETE` ni `END TRANSACTION`) que cuenta los registros:
+
+```bash
+ntl precondiciones CLIM0100 -fuente NTLVERIF.NSP   # solo genera el fuente, para revisarlo y catalogarlo
+ntl precondiciones CLIM0100 [-confirmar]           # lo ejecuta y compara
+```
+
+```
+✔ CLIENTES NRO-CLIENTE = 12345 (debe existir): hay 1 · casos C01, C06, C07, C08, C09, C15, C19
+✔ CLIENTES NRO-CLIENTE = 1000 (debe existir): hay 1 · casos C11
+✖ CLIENTES NRO-CLIENTE = 1001 (debe existir): hay 0 · casos C13
+✔ CLIENTES NRO-CLIENTE = 99999999 (NO debe existir): hay 0 · casos C18
+```
+
+(Con el simulador de ejemplo. `ntl precondiciones` termina con 1 si algún chequeo no se cumple: acá el caso C13 necesita un cliente 1001 que la base de prueba no tiene; hay que darlo de alta o cambiar el valor del caso.)
+
+Así un caso que fallaría por falta de datos se detecta **antes** de correrlo. En el mainframe, catalogá `NTLVERIF` en la librería de la copia simulada (`zowe.libreria_simulada`); la ejecución pide la misma confirmación que una corrida. En la web está en la pestaña **Análisis** ("Verificar en la base").
+
 ## Reporte y evidencia
 
 ```bash
 ntl reporte PROGRAMA CORRIDA -o reporte.md      # Markdown + carpeta de evidencia (por defecto)
-ntl reporte PROGRAMA CORRIDA -o reporte.html    # HTML imprimible
-ntl reporte PROGRAMA CORRIDA -o paquete.zip     # todo junto: reporte.md, reporte.html, evidencia, JSON
+ntl reporte PROGRAMA CORRIDA -o paquete.zip     # reporte.md + entradas y salidas de cada caso
 ```
 
-El **reporte** tiene: qué se analizó, el resumen de casos, y por cada caso qué prueba, las entradas, las salidas, las verificaciones y la comparación con la línea base; al final, el espacio para la conformidad del usuario.
+El **reporte** tiene: qué se analizó, la cobertura y los campos con riesgo, el resumen de casos, y por cada caso qué prueba, las entradas, las salidas, las verificaciones y la comparación con la línea base. Junto con el `.zip` es lo que se manda por mail al usuario para su conformidad.
 
 La **evidencia** son los archivos reales de cada caso, y el reporte los enlaza:
 
@@ -327,20 +406,61 @@ Configurá la Zowe CLI con un perfil z/OSMF que funcione (`zowe zosmf check stat
 
 Por cada caso se suben las entradas a `HLQ.PROGRAMA.CASO.CMWKFnn`, se arma el JCL con `NATBATCH`, se hace submit esperando el resultado, se toma el RC o el ABEND y se bajan el spool (`CMPRINT`, `CMPRTnn`, `JESMSGLG`, `JESYSMSG`) y los work files de salida. Los work files viajan en binario (EBCDIC con la `code_page`: zonados, empaquetados, binarios).
 
+#### Con el plugin RSE
+
+Si en tu instalación se usa la RSE API (`zowe rse ...`) en lugar de z/OSMF:
+
+```json
+{
+  "runner": "zowe",
+  "zowe": {
+    "api": "rse",
+    "entorno": { "NO_PROXY": "<host-rse>", "NODE_TLS_REJECT_UNAUTHORIZED": "0" },
+    "hlq": "USR1234.NTL",
+    "libreria": "PRUEBAS",
+    "libreria_simulada": "NTLSIM",
+    "...": "job_card, steplib, natbatch, parm y code_page como arriba"
+  }
+}
+```
+
+- `entorno`: variables que se pasan a cada comando de la CLI (proxy, certificados de la instalación).
+- `comandos`: si algún comando de tu versión de la CLI es distinto, se redefine por operación (`borrar`, `crear`, `subir`, `submit`, `spool`, `ver_spool`, `bajar`) con los marcadores `{ds}`, `{file}`, `{lrecl}`, `{jcl}`, `{jobid}`, `{id}`. Por ejemplo `"comandos": {"submit": ["rse", "submit", "lf", "{jcl}", "--wait-for-output", "--rfj"]}`.
+- Las respuestas JSON de RSE (envueltas en `data.apiResponse`) y las de z/OSMF se leen igual.
+
+#### Siempre con confirmación
+
+Correr en el mainframe **pide confirmación**: en la línea de comandos `ntl probar PROGRAMA -confirmar` (sin `-confirmar` no se conecta y explica qué revisar), y en la web se muestra antes el **plan** (datasets que se van a crear y el JCL de cada caso) con el botón "Confirmar y ejecutar en el mainframe". Revisalo antes con `ntl preparar`.
+
+Si un caso falla por la comunicación con el host (la CLI no responde, el submit no devuelve un job), **no se reintenta** y los casos que quedaban se marcan como no ejecutados: hay que ver qué pasó antes de volver a correr. Los programas online con `INPUT USING MAP` se prueban alimentando `CMOBJIN` en batch, nunca con una terminal.
+
 ### Otro mecanismo: `"runner": "comando"`
 
 Ejecuta un programa local por caso con las variables `NTL_PROGRAMA`, `NTL_CASO`, `NTL_ENTRADA`, `NTL_SALIDA`, `NTL_TIPO`, `NTL_ADABAS` (`simulado`/`real`), `NTL_FUENTE` (la copia simulada) y `NTL_ADABAS_WF`. Lee las entradas de `NTL_ENTRADA` (`CMWKF01.txt`, `CMOBJIN.txt`), deja las salidas en `NTL_SALIDA` y su código de salida es el RC. Sirve para un script propio, Natural for Open Systems, o un modelo del programa para validar los casos antes de ir al host.
+
+## Calibrar el analizador con tus fuentes
+
+```bash
+ntl calibrar CARPETA [-v]
+```
+
+Analiza **todos** los programas y subprogramas de una carpeta (por ejemplo, el repositorio de fuentes del equipo, buscando las data areas en toda la carpeta) y resume qué tan bien los entiende: tipos, programas sin reglas o sin entradas detectadas, casos a completar, campos con riesgo, programas que graban en Adabas y cuántos se pueden simular, data areas que faltan, y las advertencias más comunes (con `-v`, un ejemplo de cada una y el detalle por programa). Sirve para encontrar los patrones que el analizador todavía no reconoce.
+
+**Solo lee y muestra estadísticas por pantalla**: no guarda nada ni lo envía a ningún lado. Corrélo en tu máquina, sobre tu copia de los fuentes.
 
 ## Línea de comandos
 
 ```
 ntl analizar FUENTE [-I carpeta-data-areas] [-json]     muestra el análisis y los casos que generaría
-ntl importar FUENTE [DATA-AREAS...]                     carga el programa y genera sus casos
-ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real]
+ntl importar FUENTE [DATA-AREAS...]                     carga el programa, genera sus casos y muestra el impacto
+ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]
                                                         ejecuta y compara con la línea base
-ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-comentario X] [-rechazar] [-casos ...]
-ntl reporte PROGRAMA CORRIDA [-o reporte.md | reporte.html | paquete.zip]
+ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-casos ...]   fija las salidas de la corrida como línea base
+ntl reporte PROGRAMA CORRIDA [-o reporte.md | paquete.zip]
 ntl preparar PROGRAMA -o CARPETA [-casos ...] [-hlq X]  entradas EBCDIC + JCL por caso, sin tocar el host
+ntl precondiciones PROGRAMA [-fuente X.NSP] [-casos ...] [-confirmar]
+                                                        verifica en Adabas (solo lectura) los datos que piden los casos
+ntl calibrar CARPETA [-v]                               estadísticas del analizador sobre todos los fuentes
 ntl servir                                              interfaz web (http://127.0.0.1:8080)
 ```
 
@@ -365,16 +485,29 @@ Variables de entorno de `ntl servir`: `NTL_RAIZ`, `HOST` (por defecto `127.0.0.1
 
 ## Usarlo en un pipeline o en el control de pases
 
-`ntl probar` termina con **0** si todo pasó, **1** si algún caso falló o dio error y **3** si hay casos nuevos sin aprobar:
+`ntl probar` termina con **0** si todo pasó, **1** si algún caso falló o dio error y **3** si hay casos nuevos sin línea base:
 
 ```bash
 ntl probar CTAS0020 -adabas simulado
 case $? in
   0) echo "Sin regresiones" ;;
-  3) echo "Hay casos nuevos: revisar y aprobar antes del pase"; exit 1 ;;
+  3) echo "Hay casos nuevos: revisar y fijar la línea base antes del pase"; exit 1 ;;
   *) echo "REGRESIÓN: no promover"; exit 1 ;;
 esac
 ```
+
+### Con control-pases
+
+`GET /api/estado?programas=CTAS0020,CLIM0100` devuelve, por programa, si las pruebas están **OK** y si no, por qué:
+
+```json
+{"programas": [
+  {"programa": "CTAS0020", "existe": true, "ok": true, "cobertura": 100, "campos_sin_validar": ["#IMPORTE"], "ultima_corrida": {"id": "..."}},
+  {"programa": "CLIM0100", "existe": true, "ok": false, "motivo": "la última corrida tiene 1 caso(s) fallidos o con error"}
+]}
+```
+
+Un programa está OK si su última corrida es sobre el fuente vigente y no tiene casos fallidos, con error ni sin línea base. [control-pases](https://github.com/facundogirardi/control-pases) lo consulta con `TESTLAB_URL`: no deja **enviar** ni **aprobar** un pase si alguno de sus programas no está OK (salvo emergencias, que quedan registradas).
 
 ## Qué queda guardado
 
@@ -386,17 +519,20 @@ pruebas/
   programas/CTAS0020/
     fuente/                         fuentes importados (y su SHA-256)
     analisis.json  casos.json
+    impacto.json                    qué cambió en la última reimportación con otro fuente
+    verificacion.json               última verificación de precondiciones (y verificaciones/ con su log)
     corridas/20261213-103000/
       corrida.json                  resultado por caso, modo Adabas, verificaciones, diferencias
       C03/entradas/ ...             archivos de entrada usados (y JOB.jcl, copia simulada)
       C03/salidas/ ...              salidas obtenidas, log.txt
-    linea-base/C03/...              salidas aprobadas; linea-base.json dice de qué corrida y quién
-    aprobaciones.json               historial de OKs y rechazos
+    linea-base/C03/...              salidas fijadas como línea base; linea-base.json dice de qué corrida y quién
+    aprobaciones.json               historial: quién fijó la línea base, cuándo y desde qué corrida
 ```
 
 ## Seguridad
 
-- **No tiene login.** Por defecto escucha solo en `127.0.0.1`. Para compartirlo, ponelo detrás de un proxy con autenticación corporativa (IAP, SSO) y definí `USER_HEADER` (por ejemplo `X-Goog-Authenticated-User-Email`): quien aprueba se toma de ese header y no del formulario.
+- **No tiene login.** Por defecto escucha solo en `127.0.0.1`. Para compartirlo, ponelo detrás de un proxy con autenticación corporativa (IAP, SSO) y definí `USER_HEADER` (por ejemplo `X-Goog-Authenticated-User-Email`): quien fija la línea base se toma de ese header y no del formulario.
+- Lo que va al mainframe (corridas y verificación de precondiciones) siempre pide confirmación, y nunca se reintenta solo.
 - Los fuentes y los datos de prueba son **información de la empresa**: no los subas a servicios externos sin autorización. La herramienta no manda nada afuera; solo habla con el mainframe a través de tu Zowe CLI.
 - Usá datos de prueba ficticios o enmascarados, nunca datos productivos de clientes.
 - Guardá la raíz de trabajo (fuentes, casos, evidencia) en un repositorio **privado** de la empresa, no en este.

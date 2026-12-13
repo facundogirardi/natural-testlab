@@ -143,6 +143,10 @@ func (e *Engine) analyze(prog, mainFile string) (*Program, error) {
 	// conservar los casos manuales o editados
 	var old []casegen.Case
 	_ = e.Store.ReadJSON(prog, &old, "casos.json")
+	var oldA *natural.Analysis
+	var oldMeta programMeta
+	_ = e.Store.ReadJSON(prog, &oldA, "analisis.json")
+	_ = e.Store.ReadJSON(prog, &oldMeta, "programa.json")
 	var cases []casegen.Case
 	for _, c := range old {
 		if c.Origin != "generado" {
@@ -166,6 +170,14 @@ func (e *Engine) analyze(prog, mainFile string) (*Program, error) {
 	}
 	if err := e.Store.WriteJSON(prog, cases, "casos.json"); err != nil {
 		return nil, err
+	}
+	if oldA != nil && oldMeta.SourceHash != p.SourceHash {
+		base, _ := e.Baseline(prog)
+		im := computeImpact(oldA, a, old, cases, base)
+		im.At, im.PrevHash, im.NewHash = e.Now(), oldMeta.SourceHash, p.SourceHash
+		if err := e.Store.WriteJSON(prog, im, "impacto.json"); err != nil {
+			return nil, err
+		}
 	}
 	return p, nil
 }
@@ -320,7 +332,8 @@ type CaseResult struct {
 	Checks     []compare.Check    `json:"verificaciones"`
 	Diffs      []compare.FileDiff `json:"diferencias"`
 	Baseline   string             `json:"linea_base,omitempty"` // corrida de la que salió la línea base
-	Adabas     string             `json:"adabas,omitempty"`     // simulado | real (si el programa graba)
+	hostFailed bool               // falló la comunicación con el host: no se sigue con los demás casos
+	Adabas     string             `json:"adabas,omitempty"` // simulado | real (si el programa graba)
 	Error      string             `json:"error,omitempty"`
 }
 
@@ -383,8 +396,16 @@ func (e *Engine) Baseline(prog string) (map[string]BaselineEntry, error) {
 
 // RunOptions son las opciones de una corrida.
 type RunOptions struct {
+	// HostConfirmed: quien corre revisó el plan (ntl preparar) y confirma ejecutar en el mainframe.
+	HostConfirmed bool
 	// Adabas: "simulado" o "real" (si el programa graba); vacío = adabas.modo de ntl.json.
 	Adabas string
+}
+
+// IsHost dice si los casos se ejecutan en el mainframe.
+func (e *Engine) IsHost() bool {
+	_, ok := e.Runner.(*runner.Zowe)
+	return ok
 }
 
 // AdabasModes son los valores posibles del modo Adabas.
@@ -406,6 +427,9 @@ func (e *Engine) RunCasesWith(ctx context.Context, prog string, ids []string, op
 	}
 	if !slices.Contains(AdabasModes, mode) {
 		return nil, fmt.Errorf("modo Adabas %q inválido: usá simulado o real", mode)
+	}
+	if e.IsHost() && !opt.HostConfirmed {
+		return nil, errors.New("la corrida se ejecuta en el mainframe: revisá antes qué se va a crear y someter (ntl preparar, o Ver plan en la web) y confirmá (-confirmar en la línea de comandos)")
 	}
 	defer e.Store.Lock()()
 	p, err := e.Load(prog)
@@ -431,11 +455,21 @@ func (e *Engine) RunCasesWith(ctx context.Context, prog string, ids []string, op
 	if runs, _ := e.Store.Runs(prog); len(runs) > 0 && runs[0] >= run.ID {
 		run.ID = runs[0] + "-2" // dos corridas en el mismo segundo
 	}
+	abort := ""
 	for _, c := range p.Cases {
 		if len(want) > 0 && !want[c.ID] {
 			continue
 		}
-		res := e.runCase(ctx, p, run, c, base)
+		var res CaseResult
+		if abort != "" {
+			res = CaseResult{CaseID: c.ID, Title: c.Title, Status: Skipped, Checks: []compare.Check{}, Diffs: []compare.FileDiff{},
+				Error: "No se ejecutó: falló la comunicación con el mainframe en el caso " + abort + " (no se reintenta; revisá el error y volvé a correr)."}
+		} else {
+			res = e.runCase(ctx, p, run, c, base)
+			if res.hostFailed {
+				abort = c.ID
+			}
+		}
 		run.Results = append(run.Results, res)
 		switch res.Status {
 		case Passed:
@@ -490,6 +524,7 @@ func (e *Engine) runCase(ctx context.Context, p *Program, run *Run, c casegen.Ca
 	_ = os.WriteFile(filepath.Join(caseDir, "log.txt"), []byte(r.Log), 0o644)
 	if err != nil {
 		res.Status, res.Error = Error, err.Error()
+		res.hostFailed = e.IsHost()
 		return res
 	}
 	res.RC, res.Abend, res.JobID = r.RC, r.Abend, r.JobID
@@ -849,7 +884,8 @@ func (e *Engine) GetRun(prog, id string) (*Run, error) {
 	return &r, nil
 }
 
-// Runs lista las corridas (resumen), la más nueva primero.
+// Runs lista las corridas (resumen), la más nueva primero. De la más nueva queda el estado de
+// cada caso (sin el detalle), para mostrar el último resultado de cada uno.
 func (e *Engine) Runs(prog string) ([]Run, error) {
 	ids, err := e.Store.Runs(prog)
 	if err != nil {
@@ -861,7 +897,15 @@ func (e *Engine) Runs(prog string) ([]Run, error) {
 		if err != nil {
 			continue
 		}
-		r.Results = nil
+		if len(out) == 0 {
+			light := make([]CaseResult, len(r.Results))
+			for i, x := range r.Results {
+				light[i] = CaseResult{CaseID: x.CaseID, Title: x.Title, Status: x.Status, RC: x.RC, Abend: x.Abend, Adabas: x.Adabas}
+			}
+			r.Results = light
+		} else {
+			r.Results = nil
+		}
 		out = append(out, *r)
 	}
 	return out, nil

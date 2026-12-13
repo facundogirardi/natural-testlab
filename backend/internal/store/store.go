@@ -5,10 +5,10 @@
 //	<raiz>/programas/<PROG>/fuente/           fuente y data areas
 //	<raiz>/programas/<PROG>/analisis.json
 //	<raiz>/programas/<PROG>/casos.json
-//	<raiz>/programas/<PROG>/corridas/<ID>/    corrida.json, reporte.html, <CASO>/entradas, <CASO>/salidas
+//	<raiz>/programas/<PROG>/corridas/<ID>/    corrida.json, <CASO>/entradas, <CASO>/salidas
 //	<raiz>/programas/<PROG>/linea-base/<CASO>/ salidas aprobadas
 //	<raiz>/programas/<PROG>/linea-base.json   de qué corrida salió cada caso, quién y cuándo lo aprobó
-//	<raiz>/programas/<PROG>/aprobaciones.json historial de aprobaciones y rechazos
+//	<raiz>/programas/<PROG>/aprobaciones.json historial de quién fijó la línea base y cuándo
 package store
 
 import (

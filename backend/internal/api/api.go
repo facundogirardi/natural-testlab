@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -40,10 +41,13 @@ func (s *Server) Handler(staticDir string) http.Handler {
 	mux.HandleFunc("POST /api/programas/{p}/casos", s.saveCase)
 	mux.HandleFunc("DELETE /api/programas/{p}/casos/{id}", s.deleteCase)
 	mux.HandleFunc("POST /api/programas/{p}/corridas", s.run)
+	mux.HandleFunc("GET /api/estado", s.status)
+	mux.HandleFunc("GET /api/programas/{p}/plan", s.plan)
+	mux.HandleFunc("GET /api/programas/{p}/precondiciones", s.preconditions)
+	mux.HandleFunc("POST /api/programas/{p}/precondiciones", s.verify)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}", s.getRun)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/casos/{id}", s.caseFiles)
 	mux.HandleFunc("POST /api/programas/{p}/corridas/{r}/aprobacion", s.approve)
-	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/reporte.html", s.reportHTML)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/reporte.md", s.reportMD)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/paquete.zip", s.reportZip)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, http.StatusNotFound, "ruta inexistente") })
@@ -56,7 +60,7 @@ func (s *Server) Handler(staticDir string) http.Handler {
 func (s *Server) config(w http.ResponseWriter, _ *http.Request) {
 	reply(w, map[string]any{
 		"entorno": s.Engine.Runner.Name(), "formato": s.Engine.Runner.Mode(), "runner": s.Engine.Cfg.Runner,
-		"usuario_por_header": s.UserHeader != "", "raiz": s.Engine.Store.Root, "adabas": s.Engine.Cfg.Adabas.Mode,
+		"usuario_por_header": s.UserHeader != "", "raiz": s.Engine.Store.Root, "adabas": s.Engine.Cfg.Adabas.Mode, "en_host": s.Engine.IsHost(),
 	})
 }
 
@@ -68,6 +72,7 @@ type programSummary struct {
 	Baseline int         `json:"con_linea_base"`
 	LastRun  *engine.Run `json:"ultima_corrida,omitempty"`
 	Warnings int         `json:"advertencias"`
+	Coverage int         `json:"cobertura"`
 }
 
 func (s *Server) programs(w http.ResponseWriter, _ *http.Request) {
@@ -82,7 +87,7 @@ func (s *Server) programs(w http.ResponseWriter, _ *http.Request) {
 		if err != nil {
 			continue
 		}
-		sum := programSummary{Name: n, Kind: p.Analysis.Kind, Cases: len(p.Cases), Warnings: len(p.Analysis.Warnings)}
+		sum := programSummary{Name: n, Kind: p.Analysis.Kind, Cases: len(p.Cases), Warnings: len(p.Analysis.Warnings), Coverage: casegen.Measure(p.Analysis, p.Cases, nil).Percent}
 		for _, c := range p.Cases {
 			if c.Pending != "" {
 				sum.Pending++
@@ -139,10 +144,14 @@ type programDetail struct {
 	Runs     []engine.Run                    `json:"corridas"`
 	Baseline map[string]engine.BaselineEntry `json:"linea_base"`
 	Driver   string                          `json:"conductor,omitempty"`
+	Coverage casegen.Coverage                `json:"cobertura"`
+	Impact   *engine.Impact                  `json:"impacto,omitempty"`
 }
 
 func (s *Server) programDetail(p *engine.Program) programDetail {
 	d := programDetail{Program: p}
+	d.Coverage = casegen.Measure(p.Analysis, p.Cases, nil)
+	d.Impact, _ = s.Engine.Impact(p.Name)
 	d.Runs, _ = s.Engine.Runs(p.Name)
 	d.Baseline, _ = s.Engine.Baseline(p.Name)
 	if p.Analysis.Kind == "subprograma" {
@@ -222,13 +231,14 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Cases  []string `json:"casos"`
 		Adabas string   `json:"adabas"`
+		Host   bool     `json:"confirmar_host"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body)
 	if body.Adabas != "" && !slices.Contains(engine.AdabasModes, body.Adabas) {
 		fail(w, http.StatusBadRequest, "adabas tiene que ser simulado o real")
 		return
 	}
-	run, err := s.Engine.RunCasesWith(r.Context(), p.Name, body.Cases, engine.RunOptions{Adabas: body.Adabas})
+	run, err := s.Engine.RunCasesWith(r.Context(), p.Name, body.Cases, engine.RunOptions{Adabas: body.Adabas, HostConfirmed: body.Host})
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err.Error())
 		return
@@ -280,20 +290,35 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request) {
 	reply(w, run)
 }
 
-func (s *Server) reportHTML(w http.ResponseWriter, r *http.Request) {
-	prog, id := strings.ToUpper(r.PathValue("p")), r.PathValue("r")
-	if !store.ValidName(id) {
-		fail(w, http.StatusBadRequest, "corrida inválida")
+// plan devuelve lo que se crearía y sometería en el mainframe (JCL y datasets por caso), sin
+// conectarse: para revisarlo antes de confirmar la corrida.
+func (s *Server) plan(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.load(w, r)
+	if !ok {
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if r.URL.Query().Get("descargar") != "" {
-		w.Header().Set("Content-Disposition", `attachment; filename="`+prog+"-"+id+`.html"`)
+	dir, err := os.MkdirTemp("", "ntl-plan-")
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err.Error())
+		return
 	}
-	if err := report.HTML(w, s.Engine, prog, id); err != nil {
-		slog.Error("reporte", "err", err)
-		fail(w, http.StatusNotFound, "no se pudo generar el reporte")
+	defer os.RemoveAll(dir)
+	var ids []string
+	if c := r.URL.Query().Get("casos"); c != "" {
+		ids = strings.Split(c, ",")
 	}
+	prep, err := s.Engine.Prepare(p.Name, dir, ids, "HLQ.NTL")
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	for i := range prep {
+		prep[i].Dir, prep[i].Source = "", filepath.Base(prep[i].Source)
+		for j := range prep[i].Inputs {
+			prep[i].Inputs[j].Path = ""
+		}
+	}
+	reply(w, map[string]any{"en_host": s.Engine.IsHost(), "entorno": s.Engine.Runner.Name(), "casos": prep})
 }
 
 func (s *Server) reportMD(w http.ResponseWriter, r *http.Request) {
@@ -341,9 +366,7 @@ func secure(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
-		if !strings.HasSuffix(r.URL.Path, "reporte.html") {
-			w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-		}
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'self'")
 		h.ServeHTTP(w, r)
 	})
@@ -359,4 +382,109 @@ func spa(dir string) http.Handler {
 		}
 		http.ServeFile(w, r, filepath.Join(dir, "index.html"))
 	})
+}
+
+// preconditions devuelve el programa de verificación de precondiciones de Adabas (solo lectura)
+// y la última verificación, para revisarlo antes de correrlo.
+func (s *Server) preconditions(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	out := map[string]any{"programa": engine.VerifyProgram}
+	src, checks, err := s.Engine.VerifierPlan(p.Name, nil)
+	if err != nil {
+		out["error"] = err.Error()
+	} else {
+		out["fuente"], out["chequeos"] = src, checks
+	}
+	out["ultima"], _ = s.Engine.LastVerification(p.Name)
+	reply(w, out)
+}
+
+func (s *Server) verify(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Cases []string `json:"casos"`
+		Host  bool     `json:"confirmar_host"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body)
+	v, err := s.Engine.VerifyPreconditions(r.Context(), p.Name, body.Cases, engine.RunOptions{HostConfirmed: body.Host})
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	reply(w, v)
+}
+
+// programStatus es el estado de las pruebas de un programa, para quien lo consulta de afuera
+// (por ejemplo control-pases, antes de enviar o aprobar un pase).
+type programStatus struct {
+	Name       string      `json:"programa"`
+	Exists     bool        `json:"existe"`
+	OK         bool        `json:"ok"`
+	Reason     string      `json:"motivo,omitempty"`
+	SourceHash string      `json:"fuente_sha256,omitempty"`
+	LastRun    *engine.Run `json:"ultima_corrida,omitempty"`
+	Coverage   int         `json:"cobertura"`
+	Unchecked  []string    `json:"campos_sin_validar,omitempty"`
+}
+
+// status: GET /api/estado?programas=A,B. Un programa está OK si tiene una corrida sobre el fuente
+// vigente, sin casos fallidos, con error ni sin línea base.
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	var out []programStatus
+	for _, n := range strings.Split(r.URL.Query().Get("programas"), ",") {
+		n = strings.ToUpper(strings.TrimSpace(n))
+		if n == "" {
+			continue
+		}
+		if len(out) >= 200 {
+			fail(w, http.StatusBadRequest, "demasiados programas")
+			return
+		}
+		st := programStatus{Name: n}
+		if !store.ValidName(n) {
+			st.Reason = "nombre inválido"
+			out = append(out, st)
+			continue
+		}
+		p, err := s.Engine.Load(n)
+		if err != nil {
+			st.Reason = "no está cargado en natural-testlab"
+			out = append(out, st)
+			continue
+		}
+		st.Exists, st.SourceHash = true, p.SourceHash
+		cv := casegen.Measure(p.Analysis, p.Cases, nil)
+		st.Coverage, st.Unchecked = cv.Percent, cv.FieldsRisk
+		runs, _ := s.Engine.Runs(n)
+		if len(runs) > 0 {
+			last := runs[0]
+			last.Results = nil
+			st.LastRun = &last
+		}
+		switch run := st.LastRun; {
+		case run == nil:
+			st.Reason = "no tiene corridas"
+		case run.SourceHash != p.SourceHash:
+			st.Reason = "la última corrida es de otra versión del fuente: volvé a ejecutar"
+		case run.Summary.Failed+run.Summary.Errors > 0:
+			st.Reason = fmt.Sprintf("la última corrida tiene %d caso(s) fallidos o con error", run.Summary.Failed+run.Summary.Errors)
+		case run.Summary.New > 0:
+			st.Reason = fmt.Sprintf("la última corrida tiene %d caso(s) sin línea base", run.Summary.New)
+		case run.Summary.Passed == 0:
+			st.Reason = "la última corrida no ejecutó casos"
+		default:
+			st.OK = true
+		}
+		out = append(out, st)
+	}
+	if out == nil {
+		out = []programStatus{}
+	}
+	reply(w, map[string]any{"programas": out})
 }

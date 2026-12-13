@@ -164,3 +164,15 @@ END`
 		t.Fatal("ocurrencias o formato")
 	}
 }
+
+func TestAsignacionDespuesDeWorkFile(t *testing.T) {
+	src := "DEFINE DATA LOCAL\n1 #LINEA (A80)\n1 #CONT (N5)\n1 #TAB (N3/5)\nEND-DEFINE\n" +
+		"WRITE WORK FILE 3 #LINEA\n#CONT := 0\n#TAB(2) := 1\nEND\n"
+	a := Analyze("ASIG.NSP", src, nil)
+	if len(a.Warnings) > 0 {
+		t.Fatalf("la asignación no es parte del WRITE WORK FILE: %v", a.Warnings)
+	}
+	if len(a.WorkFilesOut) != 1 || len(a.WorkFilesOut[0].Fields) != 1 {
+		t.Fatalf("work file: %+v", a.WorkFilesOut)
+	}
+}

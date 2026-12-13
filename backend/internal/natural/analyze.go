@@ -33,6 +33,8 @@ type Analysis struct {
 	Rules        []Rule     `json:"reglas"`
 	Warnings     []string   `json:"advertencias"`
 	Subroutines  []string   `json:"subrutinas,omitempty"`
+	// Fields dice, por cada campo de entrada, si el programa lo valida (valores y formato) y cómo lo usa.
+	Fields []FieldCheck `json:"campos_entrada"`
 }
 
 // WorkFile es un READ/WRITE WORK FILE con los campos elementales del registro.
@@ -247,7 +249,7 @@ func statements(lines []srcLine) []stmt {
 			label = strings.TrimSuffix(toks[0], ".")
 			toks = toks[1:]
 		}
-		if stmtKeywords[toks[0]] || len(out) == 0 {
+		if stmtKeywords[toks[0]] || len(out) == 0 || isAssignment(toks) {
 			out = append(out, stmt{Line: l.N, Last: l.N, Label: label, Toks: toks, Text: strings.TrimSpace(l.Text)})
 			continue
 		}
@@ -456,6 +458,7 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 	a.classify(ext)
 	a.markSources()
 	a.adabasWarnings()
+	a.Fields = a.fieldChecks(sts)
 	if a.WorkFilesIn == nil {
 		a.WorkFilesIn = []WorkFile{}
 	}
@@ -1076,4 +1079,150 @@ func (a *Analysis) adabasWarnings() {
 			}
 		}
 	}
+}
+
+// FieldCheck es lo que el programa controla de un campo de entrada.
+type FieldCheck struct {
+	Field   string   `json:"campo"`
+	Format  string   `json:"formato"`            // A10, N8, P7.2
+	Origin  string   `json:"origen"`             // work file 1 | pantalla | parámetro
+	Rules   []string `json:"reglas,omitempty"`   // reglas que lo comparan
+	Checked bool     `json:"valida_valor"`       // alguna regla mira su valor
+	Shape   bool     `json:"valida_formato"`     // IS (N..) o MASK: controla que el dato sea válido
+	Calc    []int    `json:"calculos,omitempty"` // líneas donde se usa en una cuenta
+	Risk    string   `json:"riesgo,omitempty"`   // por qué conviene probarlo
+	Date    bool     `json:"parece_fecha,omitempty"`
+	Key     bool     `json:"clave_adabas,omitempty"` // se usa para buscar en Adabas
+	Unused  bool     `json:"sin_uso,omitempty"`      // el programa lo recibe pero no lo usa
+}
+
+var calcVerbs = toSet(`ADD SUBTRACT MULTIPLY DIVIDE COMPUTE`)
+
+// fieldChecks arma, por campo de entrada, qué validaciones tiene y qué riesgo corre si llega un
+// dato que el programa no controla.
+func (a *Analysis) fieldChecks(sts []stmt) []FieldCheck {
+	origin := map[string]string{}
+	var order []string
+	add := func(f, o string) {
+		if _, ok := origin[f]; !ok {
+			origin[f] = o
+			order = append(order, f)
+		}
+	}
+	for _, wf := range a.WorkFilesIn {
+		for _, f := range wf.Fields {
+			add(f, fmt.Sprintf("work file %d", wf.Number))
+		}
+	}
+	for _, sc := range a.Screens {
+		for _, f := range sc.Fields {
+			add(f, "pantalla")
+		}
+	}
+	for _, p := range a.Parameters {
+		add(p, "parámetro")
+	}
+	// usado: aparece en alguna sentencia que no es la que lo recibe
+	used := map[string]bool{}
+	for _, s := range sts {
+		if s.kw(0) == "INPUT" || s.kw(0) == "READ" && s.kw(1) == "WORK" || s.kw(0) == "DEFINE" {
+			continue
+		}
+		for _, t := range s.Toks {
+			if _, ok := origin[t]; ok {
+				used[t] = true
+			}
+		}
+	}
+	keys := map[string]bool{}
+	for _, d := range a.Adabas {
+		if v := strings.TrimSpace(d.Value); v != "" {
+			keys[v] = true
+		}
+	}
+	out := []FieldCheck{}
+	for _, name := range order {
+		f := a.Data.Lookup(name)
+		fc := FieldCheck{Field: name, Origin: origin[name]}
+		numeric := false
+		if f != nil {
+			fc.Format = f.Format + strconv.Itoa(f.Length)
+			if f.Decimals > 0 {
+				fc.Format += "." + strconv.Itoa(f.Decimals)
+			}
+			numeric = f.Format == "N" || f.Format == "P" || f.Format == "I"
+		}
+		up := strings.ToUpper(name)
+		fc.Date = strings.Contains(up, "FECHA") || strings.Contains(up, "FEC-") || strings.HasSuffix(up, "-FEC") || strings.Contains(up, "AAAAMMDD")
+		for _, r := range a.Rules {
+			hit := r.DecideField == name
+			for _, c := range r.Comparisons {
+				if c.Field == name {
+					hit = true
+					if c.Op == "IS" || c.Op == "IS NOT" || c.Op == "MASK" || c.Op == "NOT MASK" {
+						fc.Shape = true
+					}
+				}
+			}
+			if hit {
+				fc.Checked = true
+				fc.Rules = append(fc.Rules, r.ID)
+			}
+		}
+		for _, s := range sts {
+			if calcVerbs[s.kw(0)] && slices.Contains(s.Toks, name) {
+				fc.Calc = append(fc.Calc, s.Line)
+			}
+		}
+		key := keys[name]
+		if key {
+			fc.Key = true
+		}
+		switch {
+		case numeric && !fc.Shape && len(fc.Calc) > 0:
+			fc.Risk = "numérico sin control de formato y usado en cuentas: un dato no numérico cancela el programa (NAT1305 / S0C7)"
+		case numeric && !fc.Shape && fc.Checked:
+			fc.Risk = "numérico sin control de formato: un dato no numérico puede cancelar la comparación (NAT1305 / S0C7)"
+		case key && !fc.Checked:
+			fc.Risk = "se usa para buscar en Adabas sin validarlo: un valor en blanco o inexistente llega a la base"
+		case fc.Date && !fc.Shape && used[name]:
+			fc.Risk = "parece una fecha, se usa y no se controla con MASK: acepta fechas inexistentes"
+		}
+		if !used[name] && !fc.Checked {
+			fc.Unused = true
+		}
+		out = append(out, fc)
+	}
+	return out
+}
+
+// Unvalidated devuelve los campos de entrada con algún riesgo por falta de validación.
+func (a *Analysis) Unvalidated() []FieldCheck {
+	var out []FieldCheck
+	for _, f := range a.Fields {
+		if f.Risk != "" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// isAssignment reconoce una asignación ("#X := 1", "#T(2) := #Y"): empieza una sentencia nueva
+// aunque no tenga palabra clave.
+func isAssignment(toks []string) bool {
+	i := 1
+	if i < len(toks) && toks[i] == "(" { // índice del destino
+		depth := 0
+		for ; i < len(toks); i++ {
+			if toks[i] == "(" {
+				depth++
+			} else if toks[i] == ")" {
+				if depth--; depth == 0 {
+					i++
+					break
+				}
+			}
+		}
+	}
+	return i+1 < len(toks) && toks[i] == ":" && toks[i+1] == "="
 }

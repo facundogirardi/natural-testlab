@@ -46,7 +46,7 @@ export default function Programs() {
         <div className="card table-wrap">
           <table>
             <thead>
-              <tr><th>Programa</th><th>Tipo</th><th className="num">Casos</th><th className="num">Con línea base</th><th>Última corrida</th><th></th></tr>
+              <tr><th>Programa</th><th>Tipo</th><th className="num">Casos</th><th className="num">Con línea base</th><th className="num" title="Reglas con caso listo + campos de entrada validados o probados con datos inválidos">Cobertura</th><th>Última corrida</th><th></th></tr>
             </thead>
             <tbody>
               {list.map((p) => {
@@ -57,6 +57,7 @@ export default function Programs() {
                     <td>{p.tipo}</td>
                     <td className="num">{p.casos}{p.pendientes > 0 && <span className="muted"> ({p.pendientes} a completar)</span>}</td>
                     <td className="num">{p.con_linea_base} / {p.casos}</td>
+                    <td className="num">{p.cobertura ?? "—"}%</td>
                     <td>
                       {r ? (
                         <>
@@ -81,7 +82,7 @@ export default function Programs() {
           <li><b>Análisis:</b> se lee el DEFINE DATA (con sus data areas), las entradas (work files, INPUT/mapas, parámetros), las salidas, los accesos a Adabas y cada regla (IF, DECIDE, ACCEPT/REJECT) con lo que provoca (REINPUT, TERMINATE, rechazos).</li>
           <li><b>Casos:</b> un camino normal, un caso por regla, los valores límite, archivo vacío y lote completo. Lo esperado se deriva del fuente (el mensaje del REINPUT, el RC del TERMINATE, los textos que se graban).</li>
           <li><b>Ejecución:</b> se arman los archivos de entrada y se ejecuta el programa en el entorno configurado (mainframe con Zowe, o un comando local).</li>
-          <li><b>Revisión y OK:</b> el usuario revisa entradas, salidas y verificaciones y aprueba. Las salidas aprobadas pasan a ser la <b>línea base</b>.</li>
+          <li><b>Línea base:</b> cuando las salidas son correctas, se fijan como <b>línea base</b>. La conformidad del usuario se gestiona por mail con el reporte .md y el .zip.</li>
           <li><b>Regresión:</b> después de un cambio se vuelve a ejecutar: cada caso se compara campo por campo con la línea base y cualquier diferencia queda marcada.</li>
         </ol>
       </div>

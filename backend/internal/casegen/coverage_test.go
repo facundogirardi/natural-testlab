@@ -100,3 +100,105 @@ func TestCondicionPorSeparado(t *testing.T) {
 		}
 	}
 }
+
+const sinValidarSrc = `DEFINE DATA LOCAL
+1 #REG
+  2 #CUENTA (A10)
+  2 #FECHA  (N8)
+  2 #MONTO  (N7.2)
+  2 #DESC   (A20)
+  2 #OTRO   (A5)
+1 #TOTAL (P11.2)
+1 #F-SAL (N8)
+1 V VIEW OF CLIENTES
+  2 NOMBRE
+END-DEFINE
+READ WORK FILE 1 #REG
+  IF #CUENTA = ' '
+    WRITE 'CUENTA VACIA'
+    ESCAPE TOP
+  END-IF
+  ADD #MONTO TO #TOTAL
+  MOVE #FECHA TO #F-SAL
+  FIND V WITH NOMBRE = #DESC
+  END-FIND
+END-WORK
+WRITE #TOTAL
+END
+`
+
+func TestCamposSinValidar(t *testing.T) {
+	a := natural.Analyze("SINVAL.NSP", sinValidarSrc, nil)
+	risk := map[string]natural.FieldCheck{}
+	for _, f := range a.Fields {
+		risk[f.Field] = f
+	}
+	if f := risk["#CUENTA"]; !f.Checked {
+		t.Errorf("#CUENTA tiene una regla: %+v", f)
+	}
+	if f := risk["#MONTO"]; f.Shape || len(f.Calc) == 0 || !strings.Contains(f.Risk, "cancela") {
+		t.Errorf("#MONTO se suma sin validar: %+v", f)
+	}
+	if f := risk["#FECHA"]; !f.Date || f.Risk == "" {
+		t.Errorf("#FECHA no tiene MASK: %+v", f)
+	}
+	if f := risk["#DESC"]; !f.Key || f.Risk == "" {
+		t.Errorf("#DESC se busca en Adabas sin validar: %+v", f)
+	}
+	if f := risk["#OTRO"]; f.Risk != "" || !f.Unused {
+		t.Errorf("#OTRO no se usa: no es un riesgo: %+v", f)
+	}
+
+	var rob []Case
+	for _, c := range Generate(a) {
+		if c.Kind == "robustez" {
+			rob = append(rob, c)
+		}
+	}
+	want := []string{"#MONTO: dato no numérico", "#FECHA: ", "#DESC: "}
+	for _, w := range want {
+		found := false
+		for _, c := range rob {
+			if strings.Contains(c.Title, "Campo sin validar "+w) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("falta un caso de robustez para %q", w)
+		}
+	}
+	for _, c := range rob {
+		if strings.Contains(c.Title, "#OTRO") {
+			t.Errorf("#OTRO no se usa, no lleva casos: %s", c.Title)
+		}
+		if strings.Contains(c.Title, "#CUENTA") && strings.Contains(c.Title, "no numérico") {
+			t.Errorf("#CUENTA es alfanumérico, no lleva caso de letras: %s", c.Title)
+		}
+		if len(c.WorkFiles[1]) != 1 {
+			t.Errorf("el caso de robustez lleva un solo registro: %s", c.Title)
+		}
+	}
+}
+
+func TestMedirCobertura(t *testing.T) {
+	a := natural.Analyze("SINVAL.NSP", sinValidarSrc, nil)
+	cases := Generate(a)
+	c := Measure(a, cases, nil)
+	if c.Rules != 1 || c.RulesCovered != 1 {
+		t.Errorf("reglas: %+v", c)
+	}
+	if c.Fields != 5 || len(c.FieldsRisk) == 0 || len(c.FieldsUntested) != 0 || c.Percent != 100 {
+		t.Errorf("campos: %+v", c)
+	}
+	// sin los casos de robustez, los campos sin validar quedan sin probar
+	var sin []Case
+	for _, x := range cases {
+		if x.Kind != "robustez" {
+			sin = append(sin, x)
+		}
+	}
+	c = Measure(a, sin, map[string]bool{})
+	if len(c.FieldsUntested) != len(c.FieldsRisk) || c.Percent >= 100 || c.RunRulesTotal != 1 || c.RunRules != 0 {
+		t.Errorf("sin robustez: %+v", c)
+	}
+}

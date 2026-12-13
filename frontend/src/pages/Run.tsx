@@ -33,14 +33,13 @@ export default function RunPage({ prog, runId, config }: { prog: string; runId: 
         </div>
         <div className="actions">
           <a className="button" href={`${url}/reporte.md`}>Descargar reporte (.md)</a>
-          <a className="button" href={`${url}/reporte.html`} target="_blank" rel="noopener">Ver reporte (HTML)</a>
-          <a className="button" href={`${url}/paquete.zip`}>Paquete .zip (reporte + archivos)</a>
+          <a className="button" href={`${url}/paquete.zip`}>Paquete .zip (reporte + entradas y salidas)</a>
         </div>
       </div>
 
       <SummaryTiles s={run.resumen} />
 
-      <ApprovalPanel run={run} url={url} onDone={setRun} byHeader={!!config?.usuario_por_header} />
+      <BaselinePanel run={run} url={url} onDone={setRun} byHeader={!!config?.usuario_por_header} />
 
       <div className="card">
         <h2>Casos</h2>
@@ -61,23 +60,22 @@ export default function RunPage({ prog, runId, config }: { prog: string; runId: 
   );
 }
 
-function ApprovalPanel({ run, url, onDone, byHeader }: { run: Run; url: string; onDone: (r: Run) => void; byHeader: boolean }) {
+function BaselinePanel({ run, url, onDone, byHeader }: { run: Run; url: string; onDone: (r: Run) => void; byHeader: boolean }) {
   const [by, setBy] = useState(() => localStorage.getItem("ntl-usuario") ?? "");
-  const [comment, setComment] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const s = run.resumen;
   const blocking = s.fallo + s.error;
+  const fixed = run.aprobaciones?.filter((ap) => ap.decision === "aprobado") ?? [];
 
-  async function decide(decision: "aprobado" | "rechazado") {
-    if (decision === "aprobado" && blocking > 0 &&
-      !confirm(`Hay ${blocking} caso(s) que fallaron o dieron error. Si aprobás, sus salidas actuales pasan a ser la nueva línea base (por ejemplo, porque el cambio de comportamiento es el esperado). ¿Aprobar igual?`)) return;
+  async function setBaseline() {
+    if (blocking > 0 &&
+      !confirm(`Hay ${blocking} caso(s) que fallaron o dieron error. Si fijás la línea base, sus salidas actuales pasan a ser lo esperado (por ejemplo, porque el cambio de comportamiento es correcto). ¿Seguir?`)) return;
     setBusy(true);
     setError("");
     try {
       if (!byHeader) localStorage.setItem("ntl-usuario", by);
-      onDone(await api.post<Run>(`${url}/aprobacion`, { decision, por: by, comentario: comment, casos: [] }));
-      setComment("");
+      onDone(await api.post<Run>(`${url}/aprobacion`, { decision: "aprobado", por: by, comentario: "", casos: [] }));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -87,27 +85,22 @@ function ApprovalPanel({ run, url, onDone, byHeader }: { run: Run; url: string; 
 
   return (
     <div className="card approval">
-      <h2>Revisión del usuario</h2>
-      {run.aprobaciones?.map((ap, i) => (
-        <div key={i} className={`decision ${ap.decision}`}>
-          <b>{ap.decision === "aprobado" ? "✔ Aprobado" : "✖ Rechazado"}</b> por {ap.por} el {fmtDate(ap.fecha)}
-          {ap.decision === "aprobado" && ` · ${ap.casos.length} caso(s) pasaron a línea base`}
-          {ap.comentario && <div className="small">“{ap.comentario}”</div>}
+      <h2>Línea base</h2>
+      {fixed.map((ap, i) => (
+        <div key={i} className="decision aprobado">
+          <b>✔ Fijada</b> por {ap.por} el {fmtDate(ap.fecha)} · {ap.casos.length} caso(s)
         </div>
       ))}
       <p className="small muted">
-        Revisá en cada caso las entradas, las salidas y las verificaciones. Al aprobar, las salidas de esta corrida pasan a ser la línea base:
-        las próximas ejecuciones (por ejemplo, después de un cambio en el programa) se comparan contra ellas.
-        {s.omitido > 0 && ` Los ${s.omitido} casos omitidos no se aprueban.`}
+        Las salidas de esta corrida pasan a ser lo esperado: las próximas ejecuciones (por ejemplo, después de un cambio en el programa) se comparan contra ellas.
+        {s.omitido > 0 && ` Los ${s.omitido} casos omitidos no se incluyen.`}
       </p>
       <div className="row">
-        {!byHeader && <label className="narrow">Tu nombre<input value={by} onChange={(e) => setBy(e.target.value)} placeholder="Nombre y apellido" /></label>}
-        <label className="grow">Comentario (obligatorio si rechazás)<input value={comment} onChange={(e) => setComment(e.target.value)} /></label>
+        {!byHeader && <label className="narrow">Quién la fija<input value={by} onChange={(e) => setBy(e.target.value)} placeholder="Nombre y apellido" /></label>}
       </div>
       {error && <p className="error">{error}</p>}
       <div className="row">
-        <button className="primary" disabled={busy || (!byHeader && !by.trim())} onClick={() => decide("aprobado")}>✔ Doy el OK a la prueba</button>
-        <button className="danger" disabled={busy || (!byHeader && !by.trim()) || !comment.trim()} onClick={() => decide("rechazado")}>✖ Rechazar</button>
+        <button className="primary" disabled={busy || (!byHeader && !by.trim())} onClick={setBaseline}>Fijar como línea base</button>
       </div>
     </div>
   );
@@ -141,7 +134,7 @@ function CaseDetail({ url, r }: { url: string; r: CaseResult }) {
           {r.diferencias.map((d, i) => <DiffView key={i} d={d} />)}
         </>
       )}
-      {r.estado === "NUEVO" && <p className="small muted">● Caso sin línea base: revisá las salidas y, si son correctas, aprobá la corrida.</p>}
+      {r.estado === "NUEVO" && <p className="small muted">● Caso sin línea base: revisá las salidas y, si son correctas, fijá la línea base.</p>}
       {error && <p className="error">{error}</p>}
       {files && (
         <div className="files">

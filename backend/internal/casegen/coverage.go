@@ -2,10 +2,12 @@ package casegen
 
 import (
 	"fmt"
+	"math/big"
 	"sort"
 	"strings"
 	"time"
 
+	"natural-testlab/internal/codec"
 	"natural-testlab/internal/natural"
 )
 
@@ -395,4 +397,84 @@ func sortedKeys(m map[string]string) []string {
 	}
 	sort.Strings(k)
 	return k
+}
+
+// --- campos sin validar ---
+
+// robustness arma casos con datos que el programa no controla, uno por campo de entrada con
+// riesgo (ver natural.FieldCheck): no numéricos o blancos en numéricos sin control de formato,
+// extremos en numéricos sin validación, fechas inexistentes, y blancos, símbolos y el largo
+// máximo en alfanuméricos sin validación. Lo esperado: que no cancele; si acepta el dato, el
+// usuario decide si está bien o falta una validación.
+func (g *gen) robustness(build func(map[string]string) Case) {
+	for _, fc := range g.a.Unvalidated() {
+		f := g.fields[fc.Field]
+		if f == nil {
+			continue
+		}
+		type variant struct{ v, why string }
+		var vs []variant
+		numeric := isNumericFormat(f.Format)
+		w := max(f.Length, 1)
+		if numeric && !fc.Shape {
+			vs = append(vs,
+				variant{codec.RawPrefix + strings.Repeat("A", min(w, 3)), "dato no numérico (letras)"},
+				variant{codec.RawPrefix, "campo en blancos"})
+		}
+		if numeric && !fc.Checked {
+			vs = append(vs, variant{"0", "cero"}, variant{maxValue(f), "valor máximo"})
+			if f.Format != "N" {
+				vs = append(vs, variant{"-1", "negativo"})
+			}
+		}
+		if fc.Date && !fc.Shape {
+			for _, d := range []variant{{"20261332", "fecha inexistente (mes 13, día 32)"}, {"20260230", "fecha inexistente (30 de febrero)"}, {"00000000", "fecha en ceros"}} {
+				if fits(f, d.v) || f.Format == "A" && len(d.v) <= f.Length {
+					vs = append(vs, d)
+				}
+			}
+		}
+		if f.Format == "A" && !fc.Checked {
+			vs = append(vs,
+				variant{"", "en blanco"},
+				variant{strings.Repeat("#@$%&*", w)[:w], "caracteres especiales"},
+				variant{strings.Repeat("Z", w), fmt.Sprintf("largo máximo (%d)", w)})
+		}
+		seen := map[string]bool{}
+		for _, x := range vs {
+			key := x.v
+			if r, ok := new(big.Rat).SetString(x.v); ok && numeric {
+				key = r.RatString() // "0" y "00000000" son el mismo dato
+			}
+			if seen[key] || !fits(f, x.v) {
+				continue
+			}
+			seen[key] = true
+			vals := copyMap(g.nominal)
+			vals[fc.Field] = x.v
+			c := build(vals)
+			c.Title = fmt.Sprintf("Campo sin validar %s: %s", fc.Field, x.why)
+			c.Purpose = fmt.Sprintf("%s (%s, %s): %s. Se manda %s y el resto del registro es el del camino normal.",
+				fc.Field, fc.Format, fc.Origin, fc.Risk, describeRaw(x.v))
+			c.Kind = "robustez"
+			c.Field = fc.Field
+			c.Expect = Expect{Notes: []string{
+				fmt.Sprintf("El programa no controla este dato de %s. Si cancela (NAT1305, S0C7, ABEND), falta una validación. Si lo acepta, decidí si es correcto o si debería rechazarlo.", fc.Field),
+			}}
+			g.add(c)
+		}
+	}
+}
+
+func describeRaw(v string) string {
+	if rest, ok := strings.CutPrefix(v, codec.RawPrefix); ok {
+		if rest == "" {
+			return "el campo en blancos"
+		}
+		return fmt.Sprintf("%q grabado tal cual", rest)
+	}
+	if v == "" {
+		return "el campo vacío"
+	}
+	return fmt.Sprintf("%q", v)
 }

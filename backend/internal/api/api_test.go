@@ -107,8 +107,11 @@ func TestCycle(t *testing.T) {
 	if w := do(t, h, "GET", url+"/casos/C02", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "#IMPORTE") {
 		t.Fatalf("archivos del caso: %d %s", w.Code, w.Body)
 	}
-	if w := do(t, h, "GET", url+"/reporte.html", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "Ana") {
-		t.Fatalf("reporte: %d", w.Code)
+	if w := do(t, h, "GET", url+"/reporte.html", nil, nil); w.Code == 200 {
+		t.Fatalf("ya no hay reporte HTML")
+	}
+	if w := do(t, h, "GET", url+"/reporte.md", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "## Cobertura") || strings.Contains(w.Body.String(), "Conformidad") {
+		t.Fatalf("reporte: %d %s", w.Code, w.Body)
 	}
 	if w := do(t, h, "GET", url+"/paquete.zip", nil, nil); w.Code != 200 {
 		t.Fatalf("zip: %d", w.Code)
@@ -119,6 +122,9 @@ func TestCycle(t *testing.T) {
 		}
 		var csvs, md int
 		for _, f := range zr.File {
+			if strings.HasSuffix(f.Name, ".html") || strings.HasSuffix(f.Name, ".json") {
+				t.Errorf("el zip solo lleva el .md y las entradas y salidas: %s", f.Name)
+			}
 			if strings.HasSuffix(f.Name, ".csv") {
 				csvs++
 			}
@@ -135,7 +141,7 @@ func TestCycle(t *testing.T) {
 			t.Fatalf("el paquete debería tener los CSV de evidencia (%d) y el reporte.md con links (%d)", csvs, md)
 		}
 	}
-	if w := do(t, h, "GET", url+"/reporte.md", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "## Resumen de casos") || !strings.Contains(w.Body.String(), "Ana") {
+	if w := do(t, h, "GET", url+"/reporte.md", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "## Resumen de casos") {
 		t.Fatalf("reporte md: %d\n%s", w.Code, w.Body.String())
 	}
 	if w := do(t, h, "GET", url+"/paquete.zip", nil, nil); w.Code != 200 || w.Body.Len() == 0 {
@@ -179,7 +185,42 @@ func TestBadNames(t *testing.T) {
 	if w := do(t, h, "GET", "/api/programas/..%2F..%2Fetc", nil, nil); w.Code == 200 {
 		t.Fatalf("nombre inválido aceptado")
 	}
-	if w := do(t, h, "GET", "/api/programas/NOEXISTE/corridas/..%2Fx/reporte.html", nil, nil); w.Code == 200 {
+	if w := do(t, h, "GET", "/api/programas/NOEXISTE/corridas/..%2Fx/reporte.md", nil, nil); w.Code == 200 {
 		t.Fatalf("corrida inválida aceptada")
+	}
+}
+
+func TestEstadoParaPases(t *testing.T) {
+	h := newServer(t, "")
+	if w := upload(t, h, "CTAS0020.NSP", "CTAS020L.NSL"); w.Code != 200 {
+		t.Fatalf("importar: %d %s", w.Code, w.Body)
+	}
+	estado := func() map[string]map[string]any {
+		w := do(t, h, "GET", "/api/estado?programas=ctas0020,NOEXISTE", nil, nil)
+		if w.Code != 200 {
+			t.Fatalf("estado: %d %s", w.Code, w.Body)
+		}
+		var body struct{ Programas []map[string]any }
+		json.Unmarshal(w.Body.Bytes(), &body)
+		out := map[string]map[string]any{}
+		for _, p := range body.Programas {
+			out[p["programa"].(string)] = p
+		}
+		return out
+	}
+	st := estado()
+	if st["CTAS0020"]["ok"] != false || st["NOEXISTE"]["existe"] != false {
+		t.Fatalf("sin corridas no está OK: %v", st)
+	}
+	w := do(t, h, "POST", "/api/programas/CTAS0020/corridas", map[string]any{}, nil)
+	var run engine.Run
+	json.Unmarshal(w.Body.Bytes(), &run)
+	if st := estado(); st["CTAS0020"]["ok"] != false || !strings.Contains(st["CTAS0020"]["motivo"].(string), "sin línea base") {
+		t.Fatalf("casos nuevos: %v", st["CTAS0020"])
+	}
+	do(t, h, "POST", "/api/programas/CTAS0020/corridas/"+run.ID+"/aprobacion", map[string]any{"decision": "aprobado", "por": "Ana"}, nil)
+	do(t, h, "POST", "/api/programas/CTAS0020/corridas", map[string]any{}, nil)
+	if st := estado(); st["CTAS0020"]["ok"] != true {
+		t.Fatalf("con línea base y sin fallas está OK: %v", st["CTAS0020"])
 	}
 }

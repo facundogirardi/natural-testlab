@@ -2,8 +2,10 @@ package casegen
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
+	"natural-testlab/internal/codec"
 	"natural-testlab/internal/natural"
 )
 
@@ -11,6 +13,9 @@ import (
 func (g *gen) add(c Case) {
 	if g.a.Kind == natural.KindBatch && len(g.a.Screens) > 0 && c.Screens == nil {
 		c.Screens = []map[string]string{subset(g.nominal, g.a.Screens[0].Fields)}
+	}
+	if c.DBChecks == nil && len(c.Preconditions) > 0 {
+		c.DBChecks = g.dbChecks(firstValues(c), true)
 	}
 	g.cases = append(g.cases, c)
 }
@@ -131,6 +136,9 @@ func (g *gen) batch() {
 			})
 		}
 	}
+	if hasInput {
+		g.robustness(func(vals map[string]string) Case { return Case{WorkFiles: g.records(vals)} })
+	}
 	g.adabasRules(func(vals map[string]string) Case { return Case{WorkFiles: g.records(vals)} })
 }
 
@@ -200,6 +208,7 @@ func (g *gen) online() {
 			g.add(g.coverageCase(r, x, Case{Screens: screen(x.vals), Preconditions: g.dbPreconditions(x.vals)}))
 		}
 	}
+	g.robustness(func(vals map[string]string) Case { return Case{Screens: screen(vals)} })
 	g.adabasRules(func(vals map[string]string) Case { return Case{Screens: screen(vals)} })
 }
 
@@ -218,6 +227,7 @@ func (g *gen) subprogram() {
 			g.add(g.coverageCase(r, x, Case{Params: params(x.vals)}))
 		}
 	}
+	g.robustness(func(vals map[string]string) Case { return Case{Params: params(vals)} })
 	g.adabasRules(func(vals map[string]string) Case { return Case{Params: params(vals)} })
 }
 
@@ -243,6 +253,7 @@ func (g *gen) adabasRules(build func(map[string]string) Case) {
 			c = mergeCase(c, build(vals))
 			c.Title = fmt.Sprintf("Registro inexistente en %s (regla %s)", acc.DDM, r.ID)
 			c.Preconditions = []string{fmt.Sprintf("En %s NO debe existir %s = %s.", acc.DDM, acc.Descriptor, missing)}
+			c.DBChecks = g.dbChecks(map[string]string{key: missing}, false)
 		default:
 			c.Title = fmt.Sprintf("Dato de Adabas: %s (regla %s)", r.Text, r.ID)
 			cond := strings.TrimPrefix(r.Text, "IF ")
@@ -353,4 +364,66 @@ func valueRef(r natural.Rule) string {
 		}
 	}
 	return ""
+}
+
+// dbChecks arma las precondiciones verificables: por cada lectura de Adabas que busca con un
+// campo de entrada (FIND ... WITH X = #CAMPO), el valor que trae el caso.
+func (g *gen) dbChecks(vals map[string]string, exists bool) []DBCheck {
+	var out []DBCheck
+	seen := map[string]bool{}
+	for _, acc := range g.a.Adabas {
+		switch acc.Statement {
+		case "READ", "FIND", "GET", "HISTOGRAM":
+		default:
+			continue
+		}
+		v := strings.TrimSpace(acc.Value)
+		val, ok := vals[v]
+		if acc.DDM == "" || acc.Descriptor == "" || !g.inputs[v] || !ok || strings.HasPrefix(val, codec.RawPrefix) {
+			continue
+		}
+		if exists && g.rejectedBefore(vals, acc.Line) {
+			continue // una validación anterior lo rechaza: no llega a leer
+		}
+		f := g.fields[v]
+		c := DBCheck{DDM: acc.DDM, Descriptor: acc.Descriptor, Value: strings.TrimSpace(val), Exists: exists,
+			Alpha: f == nil || !isNumericFormat(f.Format)}
+		if c.Value == "" && !c.Alpha {
+			c.Value = "0"
+		}
+		if k := c.String(); !seen[k] {
+			seen[k] = true
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// firstValues junta los valores de entrada del caso: primera pantalla, primer registro de cada
+// work file y parámetros.
+func firstValues(c Case) map[string]string {
+	out := map[string]string{}
+	for _, recs := range c.WorkFiles {
+		if len(recs) > 0 {
+			maps.Copy(out, recs[0])
+		}
+	}
+	if len(c.Screens) > 0 {
+		maps.Copy(out, c.Screens[0])
+	}
+	maps.Copy(out, c.Params)
+	return out
+}
+
+// rejectedBefore dice si alguna validación de entrada anterior a la línea rechaza estos valores.
+func (g *gen) rejectedBefore(vals map[string]string, line int) bool {
+	for _, r := range g.inputRules() {
+		if r.Line >= line {
+			continue
+		}
+		if fires, ok := g.ruleFires(r, vals); ok && fires && isErrorEffect(r.Effects) {
+			return true
+		}
+	}
+	return false
 }

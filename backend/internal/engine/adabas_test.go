@@ -110,3 +110,23 @@ func TestAdabasModoCorrida(t *testing.T) {
 		t.Fatalf("con línea base simulada y corrida real debería pasar: %s %+v", r.Status, r.Diffs)
 	}
 }
+
+func TestUltimoResultadoPorCaso(t *testing.T) {
+	e := setup(t)
+	importExample(t, e, "CTAS0020.NSP", "CTAS020L.NSL")
+	for range 2 {
+		if _, err := e.RunCases(context.Background(), "CTAS0020", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runs, err := e.Runs("CTAS0020")
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("corridas: %d %v", len(runs), err)
+	}
+	if len(runs[0].Results) == 0 || runs[0].Results[0].Status == "" || len(runs[0].Results[0].Checks) != 0 {
+		t.Fatalf("la última corrida tiene que traer el estado de cada caso, sin detalle: %+v", runs[0].Results)
+	}
+	if runs[1].Results != nil {
+		t.Fatal("las anteriores van sin resultados")
+	}
+}

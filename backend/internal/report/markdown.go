@@ -73,22 +73,6 @@ func markdown(w io.Writer, e *engine.Engine, prog, runID, base string, links map
 	b.WriteString("| Casos | ✔ Pasaron | ✖ Fallaron | ✖ Error | ● Nuevos | – Omitidos |\n|---:|---:|---:|---:|---:|---:|\n")
 	fmt.Fprintf(&b, "| %d | %d | %d | %d | %d | %d |\n\n", s.Total, s.Passed, s.Failed, s.Errors, s.New, s.Skipped)
 
-	if v.Pending {
-		b.WriteString("> **Pendiente de aprobación.** Revisá las entradas, las salidas y las verificaciones de cada caso. " +
-			"Al aprobar, las salidas pasan a ser la **línea base**: en las próximas corridas cada caso se compara contra ellas.\n\n")
-	}
-	for _, ap := range run.Approvals {
-		mark := "✔ Aprobado"
-		if ap.Decision != "aprobado" {
-			mark = "✖ Rechazado"
-		}
-		fmt.Fprintf(&b, "> **%s** por **%s** el %s · casos: %s", mark, ap.By, ap.At.Format("02/01/2006 15:04"), strings.Join(ap.Cases, ", "))
-		if ap.Comment != "" {
-			fmt.Fprintf(&b, "  \n> Comentario: %s", ap.Comment)
-		}
-		b.WriteString("\n\n")
-	}
-
 	b.WriteString("## Qué se analizó\n\n")
 	fmt.Fprintf(&b, "- **Tipo:** %s: %s\n", a.Kind, a.KindReason)
 	for _, wf := range a.WorkFilesIn {
@@ -123,6 +107,31 @@ func markdown(w io.Writer, e *engine.Engine, prog, runID, base string, links map
 		b.WriteString("\n**Advertencias:**\n\n")
 		for _, w := range a.Warnings {
 			fmt.Fprintf(&b, "- ⚠ %s\n", w)
+		}
+	}
+
+	cv := v.Coverage
+	b.WriteString("\n## Cobertura\n\n")
+	fmt.Fprintf(&b, "- **Total:** %d%% (reglas con caso listo + campos de entrada validados o probados con datos inválidos)\n", cv.Percent)
+	fmt.Fprintf(&b, "- **Reglas:** %d de %d con al menos un caso listo para correr", cv.RulesCovered, cv.Rules)
+	if cv.RunRulesTotal > 0 {
+		fmt.Fprintf(&b, "; %d ejercitadas en esta corrida", cv.RunRules)
+	}
+	b.WriteString("\n")
+	if len(cv.RulesPending) > 0 {
+		fmt.Fprintf(&b, "- **Reglas con casos por completar:** %s\n", strings.Join(cv.RulesPending, ", "))
+	}
+	if len(cv.RulesUncovered) > 0 {
+		fmt.Fprintf(&b, "- **Reglas sin casos:** %s\n", strings.Join(cv.RulesUncovered, ", "))
+	}
+	fmt.Fprintf(&b, "- **Campos de entrada:** %d, %d sin riesgo (validados o que el programa solo copia)\n", cv.Fields, cv.FieldsSafe)
+	if len(cv.FieldsUntested) > 0 {
+		fmt.Fprintf(&b, "- **Campos sin validar y sin caso de robustez:** %s\n", strings.Join(cv.FieldsUntested, ", "))
+	}
+	if risk := a.Unvalidated(); len(risk) > 0 {
+		b.WriteString("\n**Campos que el programa no valida** (se prueban con casos de robustez):\n\n| Campo | Formato | Origen | Riesgo |\n|---|---|---|---|\n")
+		for _, f := range risk {
+			fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", f.Field, f.Format, cell(f.Origin), cell(f.Risk))
 		}
 	}
 
@@ -200,10 +209,8 @@ func markdown(w io.Writer, e *engine.Engine, prog, runID, base string, links map
 		}
 	}
 
-	b.WriteString("\n## Conformidad del usuario\n\n" +
-		"Declaro que revisé los casos, las entradas y las salidas de esta corrida y que el comportamiento del programa es el esperado.\n\n" +
-		"| Nombre y apellido | Firma | Fecha |\n|---|---|---|\n| &nbsp; | &nbsp; | &nbsp; |\n\n")
-	fmt.Fprintf(&b, "_Generado el %s por natural-testlab. Los archivos completos (entradas, salidas, log) están en el paquete ZIP de la corrida._\n",
+	b.WriteString("\n")
+	fmt.Fprintf(&b, "_Generado el %s por natural-testlab. Las entradas, las salidas y el log de cada caso están en el paquete ZIP de la corrida._\n",
 		v.Generated.Format("02/01/2006 15:04:05"))
 	_, err = io.WriteString(w, b.String())
 	return err

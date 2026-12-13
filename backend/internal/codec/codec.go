@@ -180,8 +180,22 @@ func (c Codec) DecodeFile(data []byte) ([][]string, error) {
 	return out, nil
 }
 
+// RawPrefix marca un valor que se graba tal cual, sin importar el formato del campo: sirve para
+// probar datos inválidos (letras o blancos en un numérico). "@CRUDO:" solo = todo blancos.
+const RawPrefix = "@CRUDO:"
+
 func (c Codec) encodeField(f *natural.Field, v string) ([]byte, error) {
 	w := c.Width(f)
+	if rest, ok := strings.CutPrefix(v, RawPrefix); ok {
+		if len(rest) > w {
+			rest = rest[:w]
+		}
+		s := rest + strings.Repeat(" ", w-len(rest))
+		if c.Mode == EBCDIC {
+			return ebcdic.Encode(s, c.CodePage)
+		}
+		return []byte(s), nil
+	}
 	switch f.Format {
 	case "A":
 		if len([]rune(v)) > f.Length {

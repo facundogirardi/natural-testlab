@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 
+	"natural-testlab/internal/codec"
 	"natural-testlab/internal/natural"
 )
 
@@ -40,13 +41,15 @@ type Case struct {
 	Purpose       string                      `json:"que_prueba"`
 	Kind          string                      `json:"tipo"` // nominal | regla | limite | vacio | lote | precondicion | salida
 	RuleID        string                      `json:"regla,omitempty"`
+	Field         string                      `json:"campo,omitempty"` // en robustez: el campo sin validar que se altera
 	Line          int                         `json:"linea,omitempty"`
 	WorkFiles     map[int][]map[string]string `json:"work_files,omitempty"`
 	Screens       []map[string]string         `json:"pantallas,omitempty"` // "_TECLA": ENTER | PF3 ...
 	Params        map[string]string           `json:"parametros,omitempty"`
 	Expect        Expect                      `json:"esperado"`
 	Preconditions []string                    `json:"precondiciones,omitempty"`
-	Pending       string                      `json:"pendiente,omitempty"` // qué falta completar antes de ejecutarlo
+	DBChecks      []DBCheck                   `json:"verificar_adabas,omitempty"` // precondiciones verificables con ntl precondiciones
+	Pending       string                      `json:"pendiente,omitempty"`        // qué falta completar antes de ejecutarlo
 	// AdabasReal: el caso graba de verdad en Adabas (STORE/UPDATE/DELETE). Por defecto se simula; se
 	// marca solo cuando hace falta (p. ej. el programa vuelve a leer lo que grabó) y con motivo.
 	AdabasReal   bool   `json:"adabas_real,omitempty"`
@@ -235,6 +238,9 @@ func maxValue(f *natural.Field) string {
 func fits(f *natural.Field, v string) bool {
 	if f == nil {
 		return true
+	}
+	if rest, ok := strings.CutPrefix(v, codec.RawPrefix); ok {
+		return len(rest) <= max(f.Bytes(), f.Length)
 	}
 	switch f.Format {
 	case "A":
