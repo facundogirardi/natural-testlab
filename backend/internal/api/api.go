@@ -48,6 +48,7 @@ func (s *Server) Handler(staticDir string) http.Handler {
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}", s.getRun)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/casos/{id}", s.caseFiles)
 	mux.HandleFunc("POST /api/programas/{p}/corridas/{r}/aprobacion", s.approve)
+	mux.HandleFunc("GET /api/programas/{p}/analisis.md", s.analysisMD)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/reporte.md", s.reportMD)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/paquete.zip", s.reportZip)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, http.StatusNotFound, "ruta inexistente") })
@@ -339,6 +340,24 @@ func (s *Server) plan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reply(w, map[string]any{"en_host": s.Engine.IsHost(), "entorno": s.Engine.Runner.Name(), "casos": prep})
+}
+
+// analysisMD devuelve el análisis completo del programa (qué hace, relaciones, revisión del
+// código), sin corridas.
+func (s *Server) analysisMD(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	var b bytes.Buffer
+	if err := report.AnalysisMarkdown(&b, p.Analysis, s.Engine.Now()); err != nil {
+		slog.Error("analisis", "err", err)
+		fail(w, http.StatusInternalServerError, "no se pudo generar el análisis")
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+p.Name+`-analisis.md"`)
+	_, _ = w.Write(b.Bytes())
 }
 
 func (s *Server) reportMD(w http.ResponseWriter, r *http.Request) {

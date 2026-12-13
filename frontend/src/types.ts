@@ -45,6 +45,30 @@ export interface Analysis {
   reglas: Rule[];
   advertencias: string[];
   campos_entrada?: FieldCheck[];
+  revision?: Review;
+}
+
+export type Severity = "alta" | "media" | "baja" | "info";
+
+export interface Finding {
+  severidad: Severity;
+  categoria: string;
+  linea?: number;
+  campo?: string;
+  mensaje: string;
+  sugerencia?: string;
+}
+
+export interface Relation { tipo: string; nombre: string; detalle?: string; lineas?: number[]; nota?: string }
+
+/** Revisión del código: qué hace el programa, relaciones y hallazgos. */
+export interface Review {
+  resumen: string;
+  comentario?: string[];
+  relaciones: Relation[];
+  hallazgos: Finding[];
+  por_severidad: Partial<Record<Severity, number>>;
+  variables: number;
 }
 
 export interface FieldCheck {

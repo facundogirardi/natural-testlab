@@ -75,6 +75,10 @@ func markdown(w io.Writer, e *engine.Engine, prog, runID, base string, links map
 	b.WriteString("| Casos | ✔ Pasaron | ✖ Fallaron | ✖ Error | ● Nuevos | – Omitidos |\n|---:|---:|---:|---:|---:|---:|\n")
 	fmt.Fprintf(&b, "| %d | %d | %d | %d | %d | %d |\n\n", s.Total, s.Passed, s.Failed, s.Errors, s.New, s.Skipped)
 
+	if a.Review != nil {
+		fmt.Fprintf(&b, "> **Qué hace el programa:** %s\n\n", a.Review.Summary)
+	}
+
 	b.WriteString("## Qué se analizó\n\n")
 	fmt.Fprintf(&b, "- **Tipo:** %s: %s\n", a.Kind, a.KindReason)
 	for _, wf := range a.WorkFilesIn {
@@ -105,11 +109,27 @@ func markdown(w io.Writer, e *engine.Engine, prog, runID, base string, links map
 		fmt.Fprintf(&b, "- **Adabas:** %s %s%s (línea %d)\n", d.Statement, d.DDM, desc, d.Line)
 	}
 	fmt.Fprintf(&b, "- **Reglas encontradas:** %d\n", len(a.Rules))
+	if a.Review != nil {
+		fmt.Fprintf(&b, "- **Hallazgos de la revisión del código:** %s ([ver](#revisión-del-código))\n", countsLine(a.Review))
+	}
 	if len(a.Warnings) > 0 {
 		b.WriteString("\n**Advertencias:**\n\n")
 		for _, w := range a.Warnings {
 			fmt.Fprintf(&b, "- ⚠ %s\n", w)
 		}
+	}
+
+	if a.Review != nil {
+		b.WriteString("\n## Análisis del programa\n\n")
+		b.WriteString("Además de las pruebas, el testlab revisa el fuente: con qué se relaciona, variables sin uso o sin valor, validaciones que se contradicen o repiten, incongruencias de formato, código que no se ejecuta y riesgos con Adabas.\n\n")
+		var rb strings.Builder
+		reviewSections(&rb, a, 3)
+		// el resumen ya está arriba: se saltea la primera sección
+		s := rb.String()
+		if i := strings.Index(s, "### Relaciones"); i >= 0 {
+			s = s[i:]
+		}
+		b.WriteString(s)
 	}
 
 	cv := v.Coverage
@@ -135,7 +155,7 @@ func markdown(w io.Writer, e *engine.Engine, prog, runID, base string, links map
 		fmt.Fprintf(&b, "- **Campos sin validar y sin caso de robustez:** %s\n", strings.Join(cv.FieldsUntested, ", "))
 	}
 	measured(&b, run.Coverage)
-	if risk := a.Unvalidated(); len(risk) > 0 {
+	if risk := a.Unvalidated(); len(risk) > 0 && a.Review == nil { // con revisión, la tabla está en «Análisis del programa»
 		b.WriteString("\n**Campos que el programa no valida** (se prueban con casos de robustez):\n\n| Campo | Formato | Origen | Riesgo |\n|---|---|---|---|\n")
 		for _, f := range risk {
 			fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", f.Field, f.Format, cell(f.Origin), cell(f.Risk))

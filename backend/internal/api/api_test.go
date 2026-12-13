@@ -113,6 +113,19 @@ func TestCycle(t *testing.T) {
 	if w := do(t, h, "GET", url+"/reporte.md", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "## Cobertura") || strings.Contains(w.Body.String(), "Conformidad") {
 		t.Fatalf("reporte: %d %s", w.Code, w.Body)
 	}
+	// el reporte de la corrida trae el análisis del programa
+	if w := do(t, h, "GET", url+"/reporte.md", nil, nil); !strings.Contains(w.Body.String(), "Qué hace el programa:") ||
+		!strings.Contains(w.Body.String(), "### Revisión del código") || !strings.Contains(w.Body.String(), "la rama NONE") {
+		t.Fatalf("reporte sin el análisis del programa:\n%s", w.Body)
+	}
+	// y el análisis solo, sin corridas
+	if w := do(t, h, "GET", "/api/programas/CTAS0020/analisis.md", nil, nil); w.Code != 200 ||
+		!strings.Contains(w.Body.String(), "# Análisis de CTAS0020") || !strings.Contains(w.Body.String(), "## Relaciones") || !strings.Contains(w.Body.String(), "RECHAZAR") {
+		t.Fatalf("análisis: %d %s", w.Code, w.Body)
+	}
+	if w := do(t, h, "GET", "/api/programas/NOEXISTE/analisis.md", nil, nil); w.Code != 404 {
+		t.Fatalf("análisis de un programa que no existe: %d", w.Code)
+	}
 	if w := do(t, h, "GET", url+"/paquete.zip", nil, nil); w.Code != 200 {
 		t.Fatalf("zip: %d", w.Code)
 	} else {

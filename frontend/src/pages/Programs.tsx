@@ -70,7 +70,7 @@ export default function Programs() {
           )}
           {list && list.length > 0 && shown.length === 0 && <Empty icon="search" title="No hay programas con ese filtro" />}
           {shown.length > 0 && (
-            <div className="table-wrap" style={{ margin: "0 -1.3rem -1.1rem" }}>
+            <div className="table-wrap" style={{ margin: "0 -1.5rem -1.35rem" }}>
               <table>
                 <thead>
                   <tr>
@@ -145,10 +145,10 @@ export default function Programs() {
               <Icon name="upload" size={30} />
               <b>{busy ? "Analizando…" : "Soltá los archivos acá"}</b>
               <span className="small muted">o hacé clic para elegirlos</span>
-              <input type="file" multiple disabled={busy} accept=".nsp,.nsn,.nss,.nsl,.nsa,.nsg,.nsm,.nsh,.txt,.NSP,.NSN,.NSS,.NSL,.NSA,.NSG,.NSM" onChange={(e) => upload(e.target.files)} />
+              <input type="file" multiple disabled={busy} accept=".nsp,.nsn,.nss,.nsl,.nsa,.nsg,.nsm,.nsc,.nsh,.txt,.NSP,.NSN,.NSS,.NSL,.NSA,.NSG,.NSM,.NSC" onChange={(e) => upload(e.target.files)} />
             </label>
             <p className="hint">
-              El fuente (<code>.NSP</code> programa, <code>.NSN</code> subprograma) junto con sus data areas (<code>.NSL</code>, <code>.NSA</code>, <code>.NSG</code>) y mapas (<code>.NSM</code>).
+              El fuente (<code>.NSP</code> programa, <code>.NSN</code> subprograma) junto con sus data areas (<code>.NSL</code>, <code>.NSA</code>, <code>.NSG</code>), mapas (<code>.NSM</code>) y copycodes (<code>.NSC</code>).
               Si el programa ya existía, se reemplaza el fuente y se conservan los casos editados a mano.
             </p>
             {error && <p className="error">{error}</p>}

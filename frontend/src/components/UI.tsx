@@ -23,6 +23,13 @@ const PATHS: Record<string, string> = {
   edit: "M4 20h4L19 9l-4-4L4 16zm9-13 4 4",
   trash: "M5 7h14M10 7V4h4v3m-7 0 1 13h8l1-13",
   shield: "M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z",
+  link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+  code: "m8 8-4 4 4 4m8-8 4 4-4 4m-6 3 4-14",
+  list: "M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01",
+  bulb: "M9 18h6m-5 3h4M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.9V16h5v-.2c0-.8.4-1.5 1-1.9A6 6 0 0 0 12 3z",
+  map: "M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zm0 0v14m6-12v14",
+  report: "M6 3h9l4 4v14H6zM9 12h7M9 16h7M9 8h3",
+  grid: "M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z",
 };
 
 export function Icon({ name, size = 16, className }: { name: keyof typeof PATHS | string; size?: number; className?: string }) {
@@ -220,4 +227,19 @@ export function OutputView({ o }: { o: Output }) {
     );
   }
   return <pre className="code">{o.texto || "(vacío)"}</pre>;
+}
+
+export function Section({ title, icon, sub, actions, children }: { title: ReactNode; icon?: string; sub?: ReactNode; actions?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="section">
+      <div className="section-head">
+        <div>
+          <h2 className="section-title">{icon && <span className="ico"><Icon name={icon} size={16} /></span>}{title}</h2>
+          {sub && <p className="section-sub">{sub}</p>}
+        </div>
+        {actions && <div className="actions">{actions}</div>}
+      </div>
+      {children}
+    </section>
+  );
 }

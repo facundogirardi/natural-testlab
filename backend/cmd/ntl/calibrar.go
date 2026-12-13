@@ -42,7 +42,7 @@ func calibrar(args []string) (int, error) {
 		ext := strings.ToUpper(filepath.Ext(path))
 		name := strings.ToUpper(strings.TrimSuffix(d.Name(), filepath.Ext(d.Name())))
 		switch ext {
-		case ".NSL", ".NSA", ".NSG", ".NSM":
+		case ".NSL", ".NSA", ".NSG", ".NSM", ".NSC":
 			if _, ok := areas[name]; !ok {
 				areas[name] = path
 			}
@@ -73,11 +73,15 @@ func calibrar(args []string) (int, error) {
 		missing, warnings, simErrors                                                        map[string]int
 		probed, rulesAll, copyErrs                                                          int
 		noProbe                                                                             map[string]int
+		review, reviewSev                                                                   map[string]int
+		reviewProgs                                                                         int
 		badCopies                                                                           int
 		badCopyEx                                                                           []string
 	}
 	st.kinds, st.missing, st.warnings, st.simErrors = map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	st.noProbe = map[string]int{}
+	st.review, st.reviewSev = map[string]int{}, map[string]int{}
+	reviewEx := map[string][]string{}
 	cov := newCoverageStats()
 	examples := map[string]string{}
 	digits := regexp.MustCompile(`\d+`)
@@ -128,6 +132,19 @@ func calibrar(args []string) (int, error) {
 			cov.add(a, cases)
 			st.fields += len(a.Fields)
 			st.unchecked += len(a.Unvalidated())
+			if a.Review != nil {
+				if len(a.Review.Findings) > 0 {
+					st.reviewProgs++
+				}
+				for _, f := range a.Review.Findings {
+					k := f.Severity + " · " + f.Category
+					st.review[k]++
+					st.reviewSev[f.Severity]++
+					if len(reviewEx[k]) < 3 {
+						reviewEx[k] = append(reviewEx[k], fmt.Sprintf("%s l.%d: %s", a.Program, f.Line, f.Message))
+					}
+				}
+			}
 			// cobertura medida: cuántas reglas llevan sonda en la copia instrumentada
 			st.rulesAll += len(a.Rules)
 			// la copia como la arma una corrida: con Adabas simulado si graba (y se puede) y con sondas
@@ -208,6 +225,17 @@ func calibrar(args []string) (int, error) {
 	top("Advertencias más comunes", st.warnings)
 	top("Por qué no se puede simular Adabas", st.simErrors)
 	top("Reglas sin sonda de cobertura", st.noProbe)
+	fmt.Printf("\nRevisión del código: %d hallazgos en %d programas (alta %d · media %d · baja %d · info %d)\n",
+		st.reviewSev["alta"]+st.reviewSev["media"]+st.reviewSev["baja"]+st.reviewSev["info"], st.reviewProgs,
+		st.reviewSev["alta"], st.reviewSev["media"], st.reviewSev["baja"], st.reviewSev["info"])
+	for _, k := range sortedByCount(st.review) {
+		fmt.Printf("  %5d  %s\n", st.review[k], k)
+		if *verbose {
+			for _, ex := range reviewEx[k] {
+				fmt.Printf("         p. ej. %s\n", ex)
+			}
+		}
+	}
 	fmt.Printf("\nCopias de prueba con problemas (reglas o referencias distintas al original): %d\n", st.badCopies)
 	for _, x := range st.badCopyEx {
 		fmt.Println("  " + x)

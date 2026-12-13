@@ -5,11 +5,12 @@ Pruebas de regresión para programas **Natural / Adabas**, batch y online.
 Le das el fuente de un programa y el testlab:
 
 1. **Lo analiza**: el `DEFINE DATA` (con sus data areas), qué lee (work files, `INPUT`, mapas, parámetros), qué graba (work files, reportes, Adabas) y **cada validación** (`IF`, `DECIDE`, `MASK`, `ACCEPT/REJECT`, `IF NO RECORDS FOUND`) con lo que provoca (`REINPUT`, `TERMINATE`, rechazos, mensajes).
-2. **Genera los casos de prueba para todas las validaciones**, con sus archivos de entrada: el camino normal, cada regla, los dos lados de cada límite, cada condición de un `AND` por separado, cada forma de romper una máscara, el archivo vacío y un lote completo. Lo esperado sale del fuente.
-3. **Detecta los campos que el programa no valida** y que lo pueden romper (numéricos usados en cuentas sin `IS (N..)`, claves de búsqueda en Adabas, fechas sin `MASK`) y genera casos de **robustez** con datos inválidos: letras en un numérico, blancos, fechas inexistentes.
-4. **Los ejecuta** en el mainframe (Zowe CLI por RSE o z/OSMF, siempre con confirmación) o con un comando local. Por defecto **no graba en Adabas**: los `STORE`/`UPDATE`/`DELETE` se simulan y queda registrado lo que se habría grabado. Las precondiciones de Adabas se pueden verificar antes con un programa de solo lectura.
-5. Arma un **reporte en Markdown** con la cobertura, qué se probó, las entradas, las salidas y las verificaciones, y un **paquete .zip** con los archivos que leyó y grabó el programa en cada caso (originales y en CSV). La conformidad del usuario se gestiona por mail con esos dos archivos.
-6. Las salidas correctas se fijan como **línea base**. Después de un cambio se reimporta el fuente (el testlab muestra el **impacto**: reglas, campos y casos que cambiaron), se corren los mismos casos y cada salida se compara campo por campo.
+2. **Revisa el código** y explica el programa: un párrafo con **qué hace**, sus **relaciones** (subrutinas, subprogramas, data areas, mapas, archivos Adabas, work files) y un reporte de **hallazgos**: variables sin uso o sin valor, validaciones cruzadas que se contradicen o dejan ramas muertas, campos sin validación, incongruencias de formato, truncamientos, código inalcanzable y riesgos con Adabas.
+3. **Genera los casos de prueba para todas las validaciones**, con sus archivos de entrada: el camino normal, cada regla, los dos lados de cada límite, cada condición de un `AND` por separado, cada forma de romper una máscara, el archivo vacío y un lote completo. Lo esperado sale del fuente.
+4. **Detecta los campos que el programa no valida** y que lo pueden romper (numéricos usados en cuentas sin `IS (N..)`, claves de búsqueda en Adabas, fechas sin `MASK`) y genera casos de **robustez** con datos inválidos: letras en un numérico, blancos, fechas inexistentes.
+5. **Los ejecuta** en el mainframe (Zowe CLI por RSE o z/OSMF, siempre con confirmación) o con un comando local. Por defecto **no graba en Adabas**: los `STORE`/`UPDATE`/`DELETE` se simulan y queda registrado lo que se habría grabado. Las precondiciones de Adabas se pueden verificar antes con un programa de solo lectura.
+6. Arma un **reporte en Markdown** con la cobertura, qué se probó, las entradas, las salidas y las verificaciones, y un **paquete .zip** con los archivos que leyó y grabó el programa en cada caso (originales y en CSV). La conformidad del usuario se gestiona por mail con esos dos archivos.
+7. Las salidas correctas se fijan como **línea base**. Después de un cambio se reimporta el fuente (el testlab muestra el **impacto**: reglas, campos y casos que cambiaron), se corren los mismos casos y cada salida se compara campo por campo.
 
 ```
 fuente .NSP + data areas ──▶ análisis ──▶ casos + archivos de entrada
@@ -34,6 +35,7 @@ fuente .NSP + data areas ──▶ análisis ──▶ casos + archivos de entra
 - [Ejemplo online con Adabas](#ejemplo-online-con-adabas)
 - [Qué casos genera](#qué-casos-genera)
 - [Campos sin validar y casos de robustez](#campos-sin-validar-y-casos-de-robustez)
+- [Análisis del programa y revisión del código](#análisis-del-programa-y-revisión-del-código)
 - [Cobertura](#cobertura)
 - [Impacto de un cambio de fuente](#impacto-de-un-cambio-de-fuente)
 - [Editar casos y agregar casos propios](#editar-casos-y-agregar-casos-propios)
@@ -247,6 +249,44 @@ Los campos que el programa recibe pero **no usa** (o solo copia) no son un riesg
 
 En la web, la pestaña **Análisis** muestra la tabla "Campos de entrada y validación" (qué reglas controlan cada campo, si tiene control de formato, en qué líneas se usa en cuentas y el riesgo). El reporte lista los campos con riesgo.
 
+## Análisis del programa y revisión del código
+
+Además de las pruebas, el testlab hace un **análisis completo del fuente**, sin ejecutar nada. Sale en `ntl analizar`, en la pestaña **Análisis del programa** de la web, en el reporte de cada corrida y como archivo propio (`analisis.md`). Tiene cuatro partes:
+
+**1. Qué hace el programa.** Un párrafo armado a partir del fuente (y del comentario de cabecera, si tiene): qué tipo de programa es, qué recibe, qué archivos Adabas usa y cómo (lee, busca, actualiza, da de alta, borra), cuántas decisiones toma y qué provocan, qué produce, a qué llama y cuándo corta con `TERMINATE`. Para el ejemplo:
+
+> CTAS0020 es un programa batch de 73 líneas que, según su comentario, «Aplica los movimientos del día y separa los rechazados». Recibe el work file 1 (#CUENTA, #TIPO, #IMPORTE, #FECHA). Toma 8 decisiones (IF/DECIDE/ACCEPT/REJECT): 7 sobre los datos de entrada y 1 interna (contadores, marcas, resultados de llamadas); según el resultado descarta registros y separa registros en work files. Produce el work file 2, el work file 3 y el reporte 1 (CMPRT01). Usa la subrutina interna RECHAZAR. Corta con TERMINATE 8 cuando #RECHAZADOS > 0 AND #APLICADOS = 0 (línea 63).
+
+**2. Relaciones.** Con qué trabaja el programa, con las líneas donde lo usa: data areas (LDA, PDA, GDA; avisa si no se cargó o si no se usa ningún campo), mapas, subrutinas internas (dónde se definen, qué hacen y desde dónde se llaman; avisa si nadie las llama), subrutinas externas, subprogramas (`CALLNAT`, con los parámetros), programas (`FETCH`), copycodes (`INCLUDE`), archivos Adabas (vista, accesos y descriptores, si solo lee o también graba), work files de entrada y salida y reportes.
+
+**3. Revisión del código.** Cada hallazgo tiene severidad (**alta**: puede cancelar, dar un resultado equivocado o no compilar · **media**: lógica que no se ejecuta, se contradice o depende de datos sin controlar · **baja**: código de más o poco prolijo · **info**), la línea y una sugerencia:
+
+| Categoría | Qué detecta |
+|---|---|
+| Variables sin uso | Campos definidos que no se usan; campos de la vista que Adabas lee y nadie usa; campos de entrada que llegan y no se usan; parámetros sin uso; campos de la LDA sin uso (agrupados) |
+| Se asigna y no se usa | Se le asigna un valor y nunca se lee: no se muestra, no se graba ni se compara (un total que no sale en el reporte, un mensaje que se arma y no se muestra) |
+| Se usa sin valor | Se lee y nadie le asigna nada ni tiene `INIT` (siempre vale blanco o cero); se graba en Adabas con `STORE` sin asignarlo; variables que el código usa y no están definidas |
+| Validaciones cruzadas | Condiciones que **nunca se cumplen** o **siempre se cumplen** por lo que ya se validó antes (`IF #TIPO NE 'D' AND #TIPO NE 'C' … ESCAPE TOP` y más abajo `IF #TIPO = 'X'`) o por la rama en la que están; ramas `VALUE` o `NONE` de un `DECIDE` que no se pueden ejecutar; valores repetidos en un `DECIDE ON FIRST`; campos que se validan y después no se usan |
+| Condiciones contradictorias | `IF #A = 'X' AND #A = 'Y'` (nunca), `IF #A NE 'X' OR #A NE 'Y'` (siempre: casi seguro que era `AND`) |
+| Incongruencias de formato | Comparar con un literal que no entra en el campo (`#COD (A2) = 'XYZ'`, `#N (N2) > 500`), un alfanumérico con un número, decimales que el campo no tiene |
+| Truncamientos | `MOVE` de un literal o de un campo más largo, numéricos con menos enteros en el destino, acumuladores más chicos que lo que suman |
+| Código inalcanzable | Sentencias después de un `ESCAPE`, `REINPUT`, `STOP`, `TERMINATE` o `FETCH` en el mismo bloque; subrutinas que nadie llama |
+| Orden de validación | Un campo que se usa en una cuenta o para buscar en Adabas **antes** de validarlo |
+| Errores en ejecución | Divisiones por un campo que no se controla que sea distinto de cero (NAT1302), índices que vienen de la entrada sin controlar el rango (NAT1316) |
+| Adabas | Grabaciones sin `END TRANSACTION`, `UPDATE`/`DELETE` dentro de un `READ`/`FIND` sin `END TRANSACTION` en el loop (transacción larga), `FIND` sin `IF NO RECORDS FOUND` y `READ` sin clave en un online |
+| Campos sin validación | Los de la sección anterior (numéricos sin control de formato, claves de Adabas, fechas sin `MASK`) |
+
+Las validaciones cruzadas siguen el flujo: una validación que corta (`ESCAPE`, `REINPUT`, `TERMINATE`, `REJECT`) vale para lo que viene después en el mismo bloque, mientras el campo no se vuelva a asignar (tampoco en una subrutina que se llame en el medio, ni con una lectura de Adabas si es un campo de la vista). Si el programa usa un mapa o un copycode que no se cargó, la revisión de variables no se hace (ahí puede usar cualquier campo) y se avisa: subí los `.NSM` y `.NSC` junto al programa.
+
+**4. Campos de entrada sin validación completa.** Qué campos no se controlan en valor o en formato, dónde se usan y qué riesgo tienen.
+
+```bash
+ntl analizar ../ejemplos/fuentes/CTAS0020.NSP                      # por pantalla
+ntl analizar ../ejemplos/fuentes/CTAS0020.NSP -o CTAS0020-analisis.md
+```
+
+En la web, el botón **Análisis .md** de la pestaña descarga lo mismo (`GET /api/programas/{programa}/analisis.md`). Es un análisis estático: no reemplaza la revisión de quien conoce el programa, pero señala dónde mirar. Para ver cuántos hallazgos de cada tipo salen sobre todos los fuentes del equipo, usá `ntl calibrar`.
+
 ## Cobertura
 
 Hay dos cifras: la **estimada**, que sale de leer el fuente (qué reglas tienen un caso armado para dispararlas), y la **medida**, que dice qué reglas ejecutó de verdad el programa al correr los casos. Cuando hay una corrida que midió, la web y el reporte muestran la medida.
@@ -392,7 +432,7 @@ ntl reporte PROGRAMA CORRIDA -o reporte.md      # Markdown + carpeta de evidenci
 ntl reporte PROGRAMA CORRIDA -o paquete.zip     # reporte.md + entradas y salidas de cada caso
 ```
 
-El **reporte** tiene: qué se analizó, la cobertura y los campos con riesgo, el resumen de casos, y por cada caso qué prueba, las entradas, las salidas, las verificaciones y la comparación con la línea base. Junto con el `.zip` es lo que se manda por mail al usuario para su conformidad.
+El **reporte** tiene: qué hace el programa, qué se analizó, el análisis del programa (relaciones, revisión del código y campos sin validación completa), la cobertura y los campos con riesgo, el resumen de casos, y por cada caso qué prueba, las entradas, las salidas, las verificaciones y la comparación con la línea base. Junto con el `.zip` es lo que se manda por mail al usuario para su conformidad.
 
 La **evidencia** son los archivos reales de cada caso, y el reporte los enlaza:
 
@@ -480,14 +520,15 @@ Ejecuta un programa local por caso con las variables `NTL_PROGRAMA`, `NTL_CASO`,
 ntl calibrar CARPETA [-v]
 ```
 
-Analiza **todos** los programas y subprogramas de una carpeta (por ejemplo, el repositorio de fuentes del equipo, buscando las data areas en toda la carpeta) y resume qué tan bien los entiende: tipos, programas sin reglas o sin entradas detectadas, casos a completar, campos con riesgo, programas que graban en Adabas y cuántos se pueden simular, data areas que faltan, y las advertencias más comunes (con `-v`, un ejemplo de cada una y el detalle por programa). Además **arma las entradas de cada caso en texto y en EBCDIC** (lo mismo que haría una corrida o `ntl preparar`) y muestra los errores agrupados, y mide la **cobertura** de todos los programas: total y sin las reglas internas, programas al 100%, reglas sin casos o solo con casos a completar (por tipo y origen) y por qué quedan casos a completar. También arma la **copia de prueba** de cada programa (con sondas de cobertura y, si graba, con Adabas simulado), cuenta cuántas reglas se pueden medir y **controla cada copia**: que el analizador encuentre en ella las mismas reglas que en el original y que cada referencia por número de línea siga apuntando al mismo tipo de sentencia. Termina con código 1 si el analizador falla o si algún caso no se puede armar. Sirve para encontrar los patrones que el analizador todavía no reconoce.
+Analiza **todos** los programas y subprogramas de una carpeta (por ejemplo, el repositorio de fuentes del equipo, buscando las data areas en toda la carpeta) y resume qué tan bien los entiende: tipos, programas sin reglas o sin entradas detectadas, casos a completar, campos con riesgo, programas que graban en Adabas y cuántos se pueden simular, data areas que faltan, y las advertencias más comunes (con `-v`, un ejemplo de cada una y el detalle por programa). Además **arma las entradas de cada caso en texto y en EBCDIC** (lo mismo que haría una corrida o `ntl preparar`) y muestra los errores agrupados, y mide la **cobertura** de todos los programas: total y sin las reglas internas, programas al 100%, reglas sin casos o solo con casos a completar (por tipo y origen) y por qué quedan casos a completar. También arma la **copia de prueba** de cada programa (con sondas de cobertura y, si graba, con Adabas simulado), cuenta cuántas reglas se pueden medir y **controla cada copia**: que el analizador encuentre en ella las mismas reglas que en el original y que cada referencia por número de línea siga apuntando al mismo tipo de sentencia. Termina con código 1 si el analizador falla o si algún caso no se puede armar. También resume la **revisión del código**: cuántos hallazgos hay de cada severidad y categoría (con `-v`, ejemplos de cada una). Sirve para encontrar los patrones que el analizador todavía no reconoce y para ver qué problemas son más comunes en los fuentes del equipo.
 
 **Solo lee y muestra estadísticas por pantalla**: no guarda nada ni lo envía a ningún lado. Corrélo en tu máquina, sobre tu copia de los fuentes.
 
 ## Línea de comandos
 
 ```
-ntl analizar FUENTE [-I carpeta-data-areas] [-json]     muestra el análisis y los casos que generaría
+ntl analizar FUENTE [-I carpeta-data-areas] [-json] [-o analisis.md]
+                                                        qué hace, relaciones, revisión del código y los casos que generaría
 ntl importar FUENTE [DATA-AREAS...]                     carga el programa, genera sus casos y muestra el impacto
 ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]
                                                         ejecuta y compara con la línea base
@@ -587,6 +628,7 @@ La imagen trae la Zowe CLI y el simulador. Para el runner `zowe`, montá tu conf
 ## Limitaciones
 
 - El análisis es estático y por patrones: cubre las construcciones habituales y reporta, en lugar de adivinar, lo que no entiende (advertencias del análisis). No reemplaza la revisión de un analista.
+- La revisión del código es conservadora: ante la duda no marca (campos de tablas con distinto índice, condiciones con funciones o cuentas, programas en modo reporte, mapas o copycodes que no se cargaron). Las validaciones cruzadas se calculan con comparaciones contra literales; no sigue valores entre programas (`CALLNAT`, `FETCH`) ni dentro de una subrutina externa.
 - Los casos cubren cada validación, sus límites y cada condición por separado, no todas las combinaciones posibles entre validaciones distintas.
 - Las validaciones contra valores que calcula el programa (vectores, fechas del sistema) quedan a completar.
 - La copia con Adabas simulado se genera con `COMPRESS` + `WRITE WORK FILE`: catalogala una vez en la librería de prueba de tu instalación para validarla antes de confiar en ella.

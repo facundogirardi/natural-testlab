@@ -29,6 +29,7 @@ type Field struct {
 	Source   string   `json:"origen,omitempty"`      // data area de donde vino (LOCAL USING X)
 	Children []*Field `json:"hijos,omitempty"`
 	Redefine bool     `json:"redefine,omitempty"`
+	Init     bool     `json:"init,omitempty"` // tiene INIT o CONST: arranca con un valor
 }
 
 // IsGroup dice si el campo es un grupo (o una vista).
@@ -127,7 +128,7 @@ type AreaLoader func(name string) string
 
 var (
 	formatRe = regexp.MustCompile(`^\(\s*([ANPIBDTLFC])\s*(\d*)(?:[.,](\d+))?\s*(?:/\s*([^)]*))?\)$`)
-	fieldRe  = regexp.MustCompile(`^(\d{1,2})\s+([#\p{Lu}0-9@$&_\-]+)\s*(.*)$`)
+	fieldRe  = regexp.MustCompile(`^(\d{1,2})\s*([#\p{Lu}@$&_][#\p{Lu}0-9@$&_\-]*)\s*(.*)$`) // 01ÑDATE (D): sin blanco también vale
 	viewRe   = regexp.MustCompile(`^VIEW\s+(?:OF\s+)?([A-Z0-9\-_]+)`)
 	usingRe  = regexp.MustCompile(`^(LOCAL|PARAMETER|GLOBAL)\s+USING\s+([\p{Lu}0-9#@$\-_]+)`)
 )
@@ -143,6 +144,7 @@ func parseDefineData(lines []srcLine, load AreaLoader, d *DataDef, depth int) {
 	section := "LOCAL"
 	var stack []*Field
 	var lastView string
+	var last *Field
 	source := ""
 	for _, l := range lines {
 		text := strings.TrimSpace(l.Text)
@@ -175,11 +177,17 @@ func parseDefineData(lines []srcLine, load AreaLoader, d *DataDef, depth int) {
 		}
 		m := fieldRe.FindStringSubmatch(up)
 		if m == nil {
-			continue // INIT en otra línea, comentarios sueltos, etc.
+			// INIT en otra línea, comentarios sueltos, etc.
+			if last != nil && initRe.MatchString(up) {
+				last.Init = true
+			}
+			continue
 		}
 		level, _ := strconv.Atoi(m[1])
 		f := &Field{Level: level, Name: m[2], Section: section, Source: source}
 		rest := strings.TrimSpace(m[3])
+		f.Init = initRe.MatchString(rest)
+		last = f
 		switch {
 		case m[2] == "REDEFINE": // forma estándar: 1 REDEFINE #CAMPO
 			f.Redefine = true
@@ -412,6 +420,8 @@ func (d *DataDef) Aliases() map[string]Alias {
 	walk(d.Roots)
 	return out
 }
+
+var initRe = regexp.MustCompile(`(^|[\s)])(INIT|CONST)\b`)
 
 var fillerRe = regexp.MustCompile(`^(?:(\d+)X|\(X(\d+)\))$`)
 

@@ -76,7 +76,7 @@ type Program struct {
 }
 
 var sourceExt = map[string]bool{".NSP": true, ".NSN": true, ".NSS": true, ".NSH": true, ".NAT": true, ".TXT": true}
-var areaExt = []string{".NSL", ".NSA", ".NSG", ".NSM"} // data areas y mapas
+var areaExt = []string{".NSL", ".NSA", ".NSG", ".NSM", ".NSC"} // data areas, mapas y copycodes
 
 // Import guarda el fuente (y sus data areas), lo analiza y genera los casos.
 // Si el programa ya existía, conserva los casos manuales o editados.

@@ -27,7 +27,7 @@ export default function App() {
   const parts = hash.slice(2).split("/").map(decodeURIComponent);
   let page;
   if (parts[0] === "p" && parts[1] && parts[2] === "corrida" && parts[3]) page = <RunPage prog={parts[1]} runId={parts[3]} config={config} />;
-  else if (parts[0] === "p" && parts[1]) page = <ProgramPage prog={parts[1]} tab={parts[2] || "casos"} config={config} />;
+  else if (parts[0] === "p" && parts[1]) page = <ProgramPage prog={parts[1]} tab={parts[2] ?? ""} config={config} />;
   else page = <Programs />;
 
   return (

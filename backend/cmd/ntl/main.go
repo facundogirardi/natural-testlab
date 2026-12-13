@@ -1,6 +1,6 @@
 // ntl es la línea de comandos de natural-testlab.
 //
-//	ntl analizar FUENTE [-I carpeta] [-json]   analiza un programa y muestra los casos que generaría
+//	ntl analizar FUENTE [-I carpeta] [-json] [-o analisis.md]  analiza un programa: qué hace, revisión del código y casos
 //	ntl importar FUENTE [DATA-AREAS...]        lo carga en la raíz de trabajo con sus casos
 //	ntl probar PROGRAMA [-casos ...] [-adabas simulado|real]  ejecuta y compara con la línea base
 //	ntl aprobar PROGRAMA CORRIDA -por NOMBRE   fija las salidas de la corrida como línea base
@@ -37,7 +37,9 @@ import (
 const usage = `ntl - pruebas de programas Natural/Adabas
 
 Uso:
-  ntl analizar FUENTE [-I carpeta] [-json]    analiza y muestra los casos que generaría
+  ntl analizar FUENTE [-I carpeta] [-json] [-o analisis.md]
+                                              analiza: qué hace, relaciones, revisión del código
+                                              (variables sin uso, validaciones cruzadas...) y casos
   ntl importar FUENTE [DATA-AREAS...]         carga el programa y genera sus casos
   ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]
                                               ejecuta los casos y compara con la línea base
@@ -133,9 +135,10 @@ func analizar(args []string) (int, error) {
 	fs := flag.NewFlagSet("analizar", flag.ContinueOnError)
 	inc := fs.String("I", "", "carpeta de las data areas")
 	asJSON := fs.Bool("json", false, "salida JSON")
+	out := fs.String("o", "", "escribe el análisis completo en Markdown (qué hace, relaciones, revisión del código)")
 	pos, err := parse(fs, args, "json")
 	if err != nil || len(pos) != 1 {
-		return 2, fmt.Errorf("uso: ntl analizar FUENTE [-I carpeta] [-json]")
+		return 2, fmt.Errorf("uso: ntl analizar FUENTE [-I carpeta] [-json] [-o analisis.md]")
 	}
 	src, err := os.ReadFile(pos[0])
 	if err != nil {
@@ -146,7 +149,7 @@ func analizar(args []string) (int, error) {
 		dir = filepath.Dir(pos[0])
 	}
 	a := natural.Analyze(pos[0], string(src), func(area string) string {
-		for _, ext := range []string{".NSL", ".NSA", ".NSG", ".NSM", ".nsl", ".nsa", ".nsg", ".nsm"} {
+		for _, ext := range []string{".NSL", ".NSA", ".NSG", ".NSM", ".NSC", ".nsl", ".nsa", ".nsg", ".nsm", ".nsc"} {
 			if b, err := os.ReadFile(filepath.Join(dir, area+ext)); err == nil {
 				return string(b)
 			}
@@ -159,7 +162,22 @@ func analizar(args []string) (int, error) {
 		enc.SetIndent("", "  ")
 		return 0, enc.Encode(map[string]any{"analisis": a, "casos": cases})
 	}
+	if *out != "" {
+		f, err := os.Create(*out)
+		if err != nil {
+			return 2, err
+		}
+		defer f.Close()
+		if err := report.AnalysisMarkdown(f, a, time.Now()); err != nil {
+			return 2, err
+		}
+		fmt.Println("Análisis:", *out)
+		return 0, nil
+	}
 	fmt.Printf("%s · %s (%s)\n", a.Program, a.Kind, a.KindReason)
+	if a.Review != nil {
+		fmt.Printf("\n%s\n\n", a.Review.Summary)
+	}
 	for _, wf := range a.WorkFilesIn {
 		fmt.Printf("  entrada  work file %d  LRECL %-4d %s\n", wf.Number, wf.Bytes, strings.Join(wf.Fields, ", "))
 	}
@@ -187,8 +205,33 @@ func analizar(args []string) (int, error) {
 		}
 		fmt.Printf("  %s %-12s %s%s\n", c.ID, c.Kind, c.Title, extra)
 	}
+	if r := a.Review; r != nil {
+		if len(r.Relations) > 0 {
+			fmt.Printf("\nRelaciones (%d):\n", len(r.Relations))
+			for _, rel := range r.Relations {
+				fmt.Printf("  %-24s %-14s %s\n", rel.Kind, rel.Name, rel.Detail)
+				if rel.Note != "" {
+					fmt.Printf("  %-24s %-14s ⚠ %s\n", "", "", rel.Note)
+				}
+			}
+		}
+		fmt.Printf("\nRevisión del código (%d hallazgos):\n", len(r.Findings))
+		for _, f := range r.Findings {
+			line := ""
+			if f.Line > 0 {
+				line = fmt.Sprintf("línea %d", f.Line)
+			}
+			fmt.Printf("  %-5s %-11s %-26s %s\n", f.Severity, line, f.Category, f.Message)
+		}
+		if len(r.Findings) == 0 {
+			fmt.Println("  ninguno")
+		}
+	}
 	for _, w := range a.Warnings {
 		fmt.Println("⚠", w)
+	}
+	if a.Review != nil {
+		fmt.Printf("\nEl análisis completo en Markdown: ntl analizar %s -o %s-analisis.md\n", pos[0], a.Program)
 	}
 	return 0, nil
 }
