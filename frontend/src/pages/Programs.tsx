@@ -128,7 +128,11 @@ export default function Programs() {
                         <td className="nowrap">
                           <a className="button" href={`/api/programas/${encodeURIComponent(p.programa)}/analisis.md`} download={`${p.programa}-analisis.md`}
                             onClick={(e) => e.stopPropagation()} title={`Exportar el análisis de ${p.programa} en Markdown`}>
-                            <Icon name="download" size={14} /> .md
+                            <Icon name="download" size={14} /> Análisis
+                          </a>{" "}
+                          <a className="button" href={`/api/programas/${encodeURIComponent(p.programa)}/funcional.md`} download={`${p.programa}-funcional.md`}
+                            onClick={(e) => e.stopPropagation()} title={`Documento funcional de ${p.programa} (casos de uso, reglas de negocio, plantilla de cambio) en Markdown`}>
+                            <Icon name="report" size={14} /> Funcional
                           </a>
                         </td>
                       </tr>

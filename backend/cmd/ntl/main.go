@@ -46,6 +46,8 @@ Uso:
   ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-casos C01,C02]
                                               fija las salidas de la corrida como línea base
   ntl reporte PROGRAMA CORRIDA [-o archivo.md|archivo.zip]
+  ntl funcional PROGRAMA [-o archivo.md]     documento funcional: objetivo, reglas de negocio, casos de uso,
+                                              escenarios de aceptación y plantilla para pedir un cambio
   ntl preparar PROGRAMA -o CARPETA [-casos C01,C02] [-hlq HLQ]
                                               arma entradas EBCDIC y JCL para el host, sin enviar nada
   ntl precondiciones PROGRAMA [-fuente archivo.NSP] [-casos C01,C02] [-confirmar]
@@ -100,6 +102,8 @@ func run(args []string) (int, error) {
 		return aprobar(e, rest)
 	case "reporte":
 		return reporte(e, rest)
+	case "funcional":
+		return funcional(e, rest)
 	case "preparar":
 		return preparar(e, rest)
 	case "precondiciones":
@@ -432,6 +436,37 @@ func reporte(e *engine.Engine, args []string) (int, error) {
 	}
 	if *out != "" {
 		fmt.Println("Reporte:", *out)
+	}
+	return 0, nil
+}
+
+// funcional escribe el documento funcional de un programa ya importado: objetivo, entradas y
+// salidas, reglas de negocio, casos de uso, escenarios de aceptación y plantilla de pedido de cambio.
+func funcional(e *engine.Engine, args []string) (int, error) {
+	fs := flag.NewFlagSet("funcional", flag.ContinueOnError)
+	out := fs.String("o", "", "archivo de salida (.md); por defecto, la pantalla")
+	pos, err := parse(fs, args)
+	if err != nil || len(pos) != 1 {
+		return 2, errors.New("uso: ntl funcional PROGRAMA [-o archivo.md]")
+	}
+	p, err := e.Load(strings.ToUpper(pos[0]))
+	if err != nil {
+		return 2, err
+	}
+	w := os.Stdout
+	if *out != "" {
+		f, err := os.Create(*out)
+		if err != nil {
+			return 2, err
+		}
+		defer f.Close()
+		w = f
+	}
+	if err := report.FunctionalMarkdown(w, p, e.Now()); err != nil {
+		return 2, err
+	}
+	if *out != "" {
+		fmt.Println("Documento funcional:", *out)
 	}
 	return 0, nil
 }

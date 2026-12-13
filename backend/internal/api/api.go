@@ -49,6 +49,7 @@ func (s *Server) Handler(staticDir string) http.Handler {
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/casos/{id}", s.caseFiles)
 	mux.HandleFunc("POST /api/programas/{p}/corridas/{r}/aprobacion", s.approve)
 	mux.HandleFunc("GET /api/programas/{p}/analisis.md", s.analysisMD)
+	mux.HandleFunc("GET /api/programas/{p}/funcional.md", s.functionalMD)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/reporte.md", s.reportMD)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/paquete.zip", s.reportZip)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, http.StatusNotFound, "ruta inexistente") })
@@ -357,6 +358,24 @@ func (s *Server) analysisMD(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+p.Name+`-analisis.md"`)
+	_, _ = w.Write(b.Bytes())
+}
+
+// functionalMD devuelve el documento funcional del programa: objetivo, entradas y salidas, reglas de
+// negocio, casos de uso, escenarios de aceptación, mensajes y una plantilla para pedir un cambio.
+func (s *Server) functionalMD(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.load(w, r)
+	if !ok {
+		return
+	}
+	var b bytes.Buffer
+	if err := report.FunctionalMarkdown(&b, p, s.Engine.Now()); err != nil {
+		slog.Error("funcional", "err", err)
+		fail(w, http.StatusInternalServerError, "no se pudo generar el documento funcional")
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+p.Name+`-funcional.md"`)
 	_, _ = w.Write(b.Bytes())
 }
 

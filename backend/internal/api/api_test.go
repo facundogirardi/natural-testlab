@@ -126,6 +126,30 @@ func TestCycle(t *testing.T) {
 	if w := do(t, h, "GET", "/api/programas/NOEXISTE/analisis.md", nil, nil); w.Code != 404 {
 		t.Fatalf("análisis de un programa que no existe: %d", w.Code)
 	}
+	// el documento funcional: reglas en lenguaje funcional, casos de uso, escenarios y plantilla
+	if w := do(t, h, "GET", "/api/programas/CTAS0020/funcional.md", nil, nil); w.Code != 200 {
+		t.Fatalf("funcional: %d %s", w.Code, w.Body)
+	} else {
+		body := w.Body.String()
+		for _, want := range []string{
+			"# Documento funcional — CTAS0020",
+			"Si `#CUENTA` está en blanco → carga «CUENTA EN BLANCO» en `#R-MOTIVO`; ejecuta la rutina `RECHAZAR` (que graba un registro en el work file 3); deja este registro y sigue con el próximo.",
+			"`#TIPO` no es «D» ni «C»",
+			"**termina el programa con código de retorno 8**",
+			"### CU-01",
+			"**FA-1** (R1",
+			"## 9. Escenarios de aceptación",
+			"| «IMPORTE NO POSITIVO» | campo `#R-MOTIVO` | R3 |",
+			"## 12. Pedido de cambio",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("al documento funcional le falta %q:\n%s", want, body)
+			}
+		}
+	}
+	if w := do(t, h, "GET", "/api/programas/NOEXISTE/funcional.md", nil, nil); w.Code != 404 {
+		t.Fatalf("funcional de un programa que no existe: %d", w.Code)
+	}
 	if w := do(t, h, "GET", url+"/paquete.zip", nil, nil); w.Code != 200 {
 		t.Fatalf("zip: %d", w.Code)
 	} else {

@@ -18,7 +18,7 @@ const (
 
 // AnalyzerVersion cambia cuando el análisis mejora de forma que los programas
 // ya importados deben reanalizarse (p. ej. formatos que antes no se entendían).
-const AnalyzerVersion = 8 // 8: revisión del código (Review)
+const AnalyzerVersion = 9 // 8: revisión del código (Review); 9: comentario de cada campo
 
 // Analysis es el resultado del análisis de un programa.
 type Analysis struct {
@@ -112,8 +112,9 @@ type Rule struct {
 }
 
 type srcLine struct {
-	N    int
-	Text string // sin comentarios; en mayúsculas fuera de los literales
+	N       int
+	Text    string // sin comentarios; en mayúsculas fuera de los literales
+	Comment string // comentario al final de la línea (/* ...), tal cual
 }
 
 var seqNumRe = regexp.MustCompile(`^\d{4}\s`)
@@ -130,7 +131,12 @@ func splitLines(src string) []srcLine {
 		if strings.HasPrefix(line, "*") || strings.HasPrefix(t, "/*") || strings.HasPrefix(t, "**") {
 			continue
 		}
-		out = append(out, srcLine{N: i + 1, Text: upperCode(stripComment(line))})
+		code := stripComment(line)
+		comment := ""
+		if len(code) < len(line) {
+			comment = strings.TrimSpace(strings.Trim(strings.TrimSpace(line[len(code)+2:]), "*/ "))
+		}
+		out = append(out, srcLine{N: i + 1, Text: upperCode(code), Comment: comment})
 	}
 	return out
 }

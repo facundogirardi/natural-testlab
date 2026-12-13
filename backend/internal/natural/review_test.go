@@ -192,6 +192,21 @@ func TestReviewInitYConst(t *testing.T) {
 	}
 }
 
+// El comentario al final de la línea del DEFINE DATA describe el campo (va al documento funcional).
+func TestComentarioDeCampos(t *testing.T) {
+	src := "DEFINE DATA LOCAL\n1 #CTA (A10) /* numero de cuenta\n1 #TAB (A6/*) /* tabla dinamica */\n1 #X (N3)\nEND-DEFINE\nWRITE #CTA #TAB #X\nEND\n"
+	a := Analyze("X.NSP", src, nil)
+	if got := a.Data.Lookup("#CTA").Comment; got != "numero de cuenta" {
+		t.Fatalf("comentario de #CTA: %q", got)
+	}
+	if got := a.Data.Lookup("#TAB"); got.Comment != "tabla dinamica" || got.Format != "A" {
+		t.Fatalf("#TAB: %+v", got)
+	}
+	if got := a.Data.Lookup("#X").Comment; got != "" {
+		t.Fatalf("#X sin comentario: %q", got)
+	}
+}
+
 // Patrones de fuentes reales que daban falsos positivos.
 func TestReviewSinFalsosPositivos(t *testing.T) {
 	src := `DEFINE DATA LOCAL

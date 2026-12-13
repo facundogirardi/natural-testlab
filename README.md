@@ -36,6 +36,7 @@ fuente .NSP + data areas ──▶ análisis ──▶ casos + archivos de entra
 - [Qué casos genera](#qué-casos-genera)
 - [Campos sin validar y casos de robustez](#campos-sin-validar-y-casos-de-robustez)
 - [Análisis del programa y revisión del código](#análisis-del-programa-y-revisión-del-código)
+- [Documento funcional](#documento-funcional)
 - [Cobertura](#cobertura)
 - [Impacto de un cambio de fuente](#impacto-de-un-cambio-de-fuente)
 - [Editar casos y agregar casos propios](#editar-casos-y-agregar-casos-propios)
@@ -285,7 +286,31 @@ ntl analizar ../ejemplos/fuentes/CTAS0020.NSP                      # por pantall
 ntl analizar ../ejemplos/fuentes/CTAS0020.NSP -o CTAS0020-analisis.md
 ```
 
-En la web, el botón **Exportar análisis .md** (arriba a la derecha en la página del programa, apenas lo cargás) y el botón **.md** de cada fila de la lista de programas descargan lo mismo (`GET /api/programas/{programa}/analisis.md`). Es un análisis estático: no reemplaza la revisión de quien conoce el programa, pero señala dónde mirar. Para ver cuántos hallazgos de cada tipo salen sobre todos los fuentes del equipo, usá `ntl calibrar`.
+En la web, el botón **Exportar análisis .md** (arriba a la derecha en la página del programa, apenas lo cargás) y el botón **Análisis** de cada fila de la lista de programas descargan lo mismo (`GET /api/programas/{programa}/analisis.md`). Es un análisis estático: no reemplaza la revisión de quien conoce el programa, pero señala dónde mirar. Para ver cuántos hallazgos de cada tipo salen sobre todos los fuentes del equipo, usá `ntl calibrar`.
+
+## Documento funcional
+
+Además del análisis técnico, el testlab arma un **documento funcional** del programa, pensado para el área usuaria: describe qué hace hoy el programa, en lenguaje de negocio, para usarlo como base de un pedido de cambio.
+
+```bash
+ntl funcional CTAS0020 -o CTAS0020-funcional.md
+```
+
+En la web: botón **Documento funcional .md** en la página del programa y **Funcional** en cada fila de la lista (`GET /api/programas/{programa}/funcional.md`). Tiene:
+
+1. **Identificación**: programa, tipo, fuentes, versión, y los datos que hay que completar (sistema, área usuaria, frecuencia).
+2. **Objetivo**: el comentario de cabecera del fuente y el resumen de qué hace.
+3. **Cómo se ejecuta**: batch (work files, reportes, códigos de retorno), online (mapa y teclas) o subprograma (parámetros).
+4. **Entradas** y 5. **Salidas**: cada campo con su formato, su descripción (el comentario `/* ...` del DEFINE DATA) y qué valida el programa.
+6. **Datos en Adabas**: archivos, operación (búsqueda, alta, modificación, baja) y por qué clave.
+7. **Reglas de negocio**: cada decisión traducida, por ejemplo `IF #TIPO NE 'D' AND #TIPO NE 'C'` → «Si `#TIPO` no es «D» ni «C» → carga «TIPO DE MOVIMIENTO INVALIDO» en `#R-MOTIVO`; ejecuta la rutina `RECHAZAR` (que graba un registro en el work file 3); deja este registro y sigue con el próximo».
+8. **Casos de uso**: actor, precondiciones, flujo principal, flujos alternativos y de excepción (FA-1, FA-2…), postcondiciones y subrutinas.
+9. **Escenarios de aceptación**: los casos de prueba del testlab como «dado / entonces».
+10. **Mensajes**: los textos que muestra, graba o imprime, y con qué regla.
+11. **Dependencias y puntos de atención**: objetos relacionados y lo que encontró la revisión del código.
+12. **Pedido de cambio**: una plantilla para completar citando reglas (R…), flujos (FA-…) y escenarios (C…).
+
+Es una descripción del código tal como está: lo que no se puede deducir del fuente (objetivo de negocio, área usuaria, para qué sirve cada subrutina) queda marcado _a completar_.
 
 ## Cobertura
 
@@ -534,6 +559,7 @@ ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]
                                                         ejecuta y compara con la línea base
 ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-casos ...]   fija las salidas de la corrida como línea base
 ntl reporte PROGRAMA CORRIDA [-o reporte.md | paquete.zip]
+ntl funcional PROGRAMA [-o funcional.md]                documento funcional: reglas de negocio, casos de uso, plantilla de cambio
 ntl preparar PROGRAMA -o CARPETA [-casos ...] [-hlq X]  entradas EBCDIC + JCL por caso, sin tocar el host
 ntl precondiciones PROGRAMA [-fuente X.NSP] [-casos ...] [-confirmar]
                                                         verifica en Adabas (solo lectura) los datos que piden los casos

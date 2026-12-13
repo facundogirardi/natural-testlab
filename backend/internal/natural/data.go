@@ -29,7 +29,8 @@ type Field struct {
 	Source   string   `json:"origen,omitempty"`      // data area de donde vino (LOCAL USING X)
 	Children []*Field `json:"hijos,omitempty"`
 	Redefine bool     `json:"redefine,omitempty"`
-	Init     bool     `json:"init,omitempty"` // tiene INIT o CONST: arranca con un valor
+	Init     bool     `json:"init,omitempty"`       // tiene INIT o CONST: arranca con un valor
+	Comment  string   `json:"comentario,omitempty"` // comentario de la línea (/* ...): suele decir qué es el campo
 }
 
 // IsGroup dice si el campo es un grupo (o una vista).
@@ -184,7 +185,7 @@ func parseDefineData(lines []srcLine, load AreaLoader, d *DataDef, depth int) {
 			continue
 		}
 		level, _ := strconv.Atoi(m[1])
-		f := &Field{Level: level, Name: m[2], Section: section, Source: source}
+		f := &Field{Level: level, Name: m[2], Section: section, Source: source, Comment: l.Comment}
 		rest := strings.TrimSpace(m[3])
 		f.Init = initRe.MatchString(rest)
 		last = f

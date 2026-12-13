@@ -87,6 +87,10 @@ export default function ProgramPage({ prog, tab: tabParam, config }: { prog: str
           <a className="button" href={`${progUrl(prog)}/analisis.md`} download={`${p.programa}-analisis.md`} title="Qué hace, relaciones, revisión del código, campos sin validar y reglas, en Markdown">
             <Icon name="download" size={14} /> Exportar análisis .md
           </a>
+          <a className="button" href={`${progUrl(prog)}/funcional.md`} download={`${p.programa}-funcional.md`}
+            title="Documento funcional para el área usuaria: objetivo, entradas y salidas, reglas de negocio, casos de uso, escenarios de aceptación, mensajes y plantilla para pedir un cambio">
+            <Icon name="report" size={14} /> Documento funcional .md
+          </a>
           {writes && (
             <label className="check" style={{ margin: 0 }} title="Por defecto la prueba simula las grabaciones: no toca la base.">
               <Icon name="db" size={15} /> Adabas
