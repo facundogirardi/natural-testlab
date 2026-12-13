@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { api, fmtDate, prog as progUrl } from "../api";
-import type { Analysis, Case, Config, Coverage, Field, Finding, Impact, MeasuredCoverage, Plan, PreconditionsPlan, ProgramDetail, Review, Run, Severity, Verification } from "../types";
+import type { Analysis, Case, Config, Coverage, Field, Finding, Impact, MeasuredCoverage, Plan, PreconditionsPlan, ProgramDetail, Review, Run, Severity, Usage, Verification } from "../types";
 import {
-  coverageSegments, Empty, measuredSegments, Icon, KIND, KindTag, Legend, Notice, RunMini, Search, Segmented, SourceTag, StackedBar, Stat,
+  coverageSegments, DownloadMenu, Empty, measuredSegments, Icon, KIND, KindTag, Legend, Notice, RunMini, Search, Segmented, SourceTag, StackedBar, Stat,
   Section, StatusBadge, TYPE_ICON, TYPE_LABEL,
 } from "../components/UI";
 import CaseEditor from "./CaseEditor";
@@ -84,13 +84,8 @@ export default function ProgramPage({ prog, tab: tabParam, config }: { prog: str
           </p>
         </div>
         <div className="actions">
-          <a className="button" href={`${progUrl(prog)}/analisis.md`} download={`${p.programa}-analisis.md`} title="Qué hace, relaciones, revisión del código, campos sin validar y reglas, en Markdown">
-            <Icon name="download" size={14} /> Exportar análisis .md
-          </a>
-          <a className="button" href={`${progUrl(prog)}/funcional.md`} download={`${p.programa}-funcional.md`}
-            title="Documento funcional para el área usuaria: objetivo, entradas y salidas, reglas de negocio, casos de uso, escenarios de aceptación, mensajes y plantilla para pedir un cambio">
-            <Icon name="report" size={14} /> Documento funcional .md
-          </a>
+          <DownloadMenu prog={p.programa} kind="analisis" label="Análisis" />
+          <DownloadMenu prog={p.programa} kind="funcional" label="Documento funcional" icon="report" />
           {writes && (
             <label className="check" style={{ margin: 0 }} title="Por defecto la prueba simula las grabaciones: no toca la base.">
               <Icon name="db" size={15} /> Adabas
@@ -156,7 +151,7 @@ export default function ProgramPage({ prog, tab: tabParam, config }: { prog: str
 
       <nav className="tabs">
         {a.revision && <a className={tab === "resumen" ? "active" : ""} href={base("resumen")}>Resumen</a>}
-        {a.revision && <a className={tab === "revision" ? "active" : ""} href={base("revision")}>Revisión del código <span className={`count ${(a.revision.por_severidad.alta ?? 0) > 0 ? "alert" : ""}`}>{a.revision.hallazgos.length}</span></a>}
+        {a.revision && <a className={tab === "revision" ? "active" : ""} href={base("revision")}>Revisión del código <span className={`count ${(a.revision.por_severidad.alta ?? 0) > 0 ? "alert" : ""}`}>{a.revision.hallazgos.filter((f) => !f.descartado).length}</span></a>}
         <a className={tab === "reglas" ? "active" : ""} href={base("reglas")}>Reglas y validaciones <span className="count">{a.reglas.length}</span></a>
         <a className={tab === "casos" ? "active" : ""} href={base("casos")}>Casos <span className="count">{p.casos.length}</span></a>
         <a className={tab === "corridas" ? "active" : ""} href={base("corridas")}>Corridas <span className="count">{p.corridas.length}</span></a>
@@ -167,7 +162,7 @@ export default function ProgramPage({ prog, tab: tabParam, config }: { prog: str
         <CasesView p={p} selected={selected} setSelected={setSelected} onEdit={setEditing} onRemove={remove} onRegenerate={regenerate} />
       )}
       {tab === "resumen" && a.revision && <OverviewView prog={p.programa} a={a} r={a.revision} />}
-      {tab === "revision" && a.revision && <FindingsView r={a.revision} />}
+      {tab === "revision" && a.revision && <FindingsView r={a.revision} prog={p.programa} user={config?.usuario_por_header ? "" : undefined} onChange={setP} />}
       {tab === "reglas" && <AnalysisView a={a} driver={p.conductor} measured={p.cobertura_medida} />}
       {tab === "reglas" && a.adabas.some((d) => ["READ", "FIND", "GET", "HISTOGRAM"].includes(d.sentencia)) && <PreconditionsView prog={p.programa} host={!!config?.en_host} />}
       {tab === "fuente" && <DataView fields={a.datos.campos} missing={a.datos.data_areas_faltantes} />}
@@ -208,6 +203,7 @@ function OverviewView({ prog, a, r }: { prog: string; a: Analysis; r: Review }) 
     { title: "Otros", icon: "file", kinds: [], items: r.relaciones.filter((x) => !known.has(x.tipo)) },
   ].filter((g) => g.items.length > 0);
   const serious = (r.por_severidad.alta ?? 0) + (r.por_severidad.media ?? 0);
+  const active = r.hallazgos.filter((f) => !f.descartado).length;
   return (
     <>
       <Section title="Qué hace el programa" icon="bulb">
@@ -230,7 +226,7 @@ function OverviewView({ prog, a, r }: { prog: string; a: Analysis; r: Review }) 
               <div><dt>Objetos relacionados</dt><dd>{r.relaciones.length}</dd></div>
               <div>
                 <dt>Hallazgos</dt>
-                <dd><a href={`#/p/${encodeURIComponent(prog)}/revision`}>{r.hallazgos.length}{serious > 0 && <span className="error-text"> · {serious} a revisar</span>}</a></dd>
+                <dd><a href={`#/p/${encodeURIComponent(prog)}/revision`}>{active}{serious > 0 && <span className="error-text"> · {serious} a revisar</span>}</a></dd>
               </div>
             </dl>
           </div>
@@ -257,7 +253,70 @@ function OverviewView({ prog, a, r }: { prog: string; a: Analysis; r: Review }) 
           </div>
         )}
       </Section>
+
+      <UsagesView prog={prog} a={a} />
+      {a.ddms && Object.keys(a.ddms).length > 0 && <DDMView a={a} />}
     </>
+  );
+}
+
+/** Quién usa este programa y en qué jobs corre (sale de la biblioteca cargada y de los JCL). */
+function UsagesView({ prog, a }: { prog: string; a: Analysis }) {
+  const [u, setU] = useState<Usage | null>(null);
+  useEffect(() => { api.get<Usage>(`${progUrl(prog)}/usos`).then(setU).catch(() => setU({ llamado_por: [], jobs: [] })); }, [prog]);
+  if (!u) return null;
+  const callers = u.llamado_por ?? [];
+  const jobs = u.jobs ?? [];
+  const wfs = [...a.work_files_entrada.map((w) => ({ ...w, dir: "entrada" })), ...a.work_files_salida.map((w) => ({ ...w, dir: "salida" }))];
+  return (
+    <Section title="Quién lo usa y dónde corre" icon="map" sub={<>Sale de los programas y JCL cargados en el testlab. Para verlo completo cargá la biblioteca entera desde <a href="#/">Programas</a> y mirá el <a href="#/sistema">Sistema</a>.</>}>
+      <div className="rel-grid">
+        <div className="rel-group">
+          <div className="rel-group-head"><span className="ico"><Icon name="link" size={16} /></span>Lo usan<span className="count">{callers.length}</span></div>
+          {callers.length === 0 ? <div className="rel-item faint small">Ningún programa cargado lo llama{a.tipo === "batch" ? " (es un batch: lo ejecuta un JCL)" : ""}.</div> : callers.map((c) => (
+            <div className="rel-item" key={c.programa + c.tipo}>
+              <div className="rel-name"><a className="mono" href={`#/p/${encodeURIComponent(c.programa)}/resumen`}>{c.programa}</a><span className="lines">{linesText(c.lineas)}</span></div>
+              <div className="rel-detail"><span className="chip">{c.tipo}</span></div>
+            </div>
+          ))}
+        </div>
+        <div className="rel-group">
+          <div className="rel-group-head"><span className="ico"><Icon name="batch" size={16} /></span>Jobs<span className="count">{jobs.length}</span></div>
+          {jobs.length === 0 ? <div className="rel-item faint small">No aparece en ningún JCL cargado.</div> : jobs.map((j) => (
+            <div className="rel-item" key={j.archivo + j.paso}>
+              <div className="rel-name"><span className="mono">{j.job} · {j.paso || "paso"}</span><span className="lines">{j.pgm} · LOGON {j.biblioteca || "?"}</span></div>
+              {j.comentario && <div className="rel-detail">{j.comentario}</div>}
+              {wfs.map((w) => {
+                const ds = j.dds?.[`CMWKF${String(w.numero).padStart(2, "0")}`];
+                return ds ? <div className="rel-detail" key={w.dir + w.numero}><span className="chip">WF {w.numero} {w.dir}</span> <span className="mono">{ds}</span></div> : null;
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+    </Section>
+  );
+}
+
+/** Las definiciones (DDM) de los archivos Adabas que usa el programa. */
+function DDMView({ a }: { a: Analysis }) {
+  const ddms = Object.values(a.ddms ?? {});
+  return (
+    <Section title="Archivos Adabas (DDM)" icon="db" sub="Los campos que usa el programa según el DDM cargado. D = descriptor (se puede buscar por él), U = único, S = superdescriptor.">
+      <div className="rel-grid">
+        {ddms.map((d) => (
+          <div className="rel-group" key={d.nombre}>
+            <div className="rel-group-head"><span className="ico"><Icon name="db" size={16} /></span>{d.nombre}{d.file ? <span className="chip" style={{ marginLeft: 6 }}>file {d.file}</span> : null}<span className="count">{d.campos?.length ?? 0}</span></div>
+            {(d.campos ?? []).map((c) => (
+              <div className="rel-item" key={c.corto + c.nombre}>
+                <div className="rel-name"><span>{c.nombre}</span><span className="lines">{c.formato}{c.largo ? ` ${c.largo}${c.decimales ? "," + c.decimales : ""}` : ""}{c.descriptor && c.descriptor !== "N" ? ` · ${c.descriptor}` : ""}</span></div>
+                {c.observacion && <div className="rel-detail">{c.observacion}</div>}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </Section>
   );
 }
 
@@ -322,11 +381,36 @@ const SEV_HELP: Record<Severity, string> = {
 };
 const SEV_RANK: Record<Severity, number> = { alta: 0, media: 1, baja: 2, info: 3 };
 
-function FindingsView({ r }: { r: Review }) {
+function FindingsView({ r, prog, user, onChange }: { r: Review; prog: string; user?: string; onChange: (p: ProgramDetail) => void }) {
   const [sev, setSev] = useState<"todas" | Severity>("todas");
   const [q, setQ] = useState("");
+  const [err, setErr] = useState("");
   const t = q.trim().toLowerCase();
-  const shown = r.hallazgos.filter((f) => (sev === "todas" ? f.severidad !== "info" : f.severidad === sev) &&
+  const dismissed = r.hallazgos.filter((f) => f.descartado);
+
+  async function dismiss(f: Finding) {
+    let por = user ?? localStorage.getItem("ntl-usuario") ?? "";
+    if (user === undefined && !por) {
+      por = prompt("¿Quién lo descarta? (queda registrado)")?.trim() ?? "";
+      if (!por) return;
+      localStorage.setItem("ntl-usuario", por);
+    }
+    const motivo = prompt("¿Por qué no es un problema? (opcional, por ejemplo: «es a propósito, el campo se carga en el mapa»)");
+    if (motivo === null) return;
+    try { onChange(await api.post<ProgramDetail>(`${progUrl(prog)}/hallazgos/${f.clave}/descarte`, { por, motivo })); setErr(""); }
+    catch (e) { setErr((e as Error).message); }
+  }
+  async function restore(f: Finding) {
+    try {
+      const res = await fetch(`${progUrl(prog)}/hallazgos/${f.clave}/descarte`, { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? `Error ${res.status}`);
+      onChange(data as ProgramDetail);
+      setErr("");
+    } catch (e) { setErr((e as Error).message); }
+  }
+
+  const shown = r.hallazgos.filter((f) => !f.descartado && (sev === "todas" ? f.severidad !== "info" : f.severidad === sev) &&
     (!t || `${f.campo ?? ""} ${f.mensaje} ${f.categoria} ${f.linea ?? ""}`.toLowerCase().includes(t)));
   // Agrupado por categoría; primero las categorías más graves.
   const byCat = new Map<string, Finding[]>();
@@ -365,18 +449,27 @@ function FindingsView({ r }: { r: Review }) {
           {groups.map((g) => (
             <div className="find-group" key={g.cat}>
               <h3>{g.cat[0].toUpperCase() + g.cat.slice(1)} <span className="count">{g.fs.length}</span></h3>
-              {g.fs.map((f, i) => <FindingCard key={i} f={f} />)}
+              {g.fs.map((f, i) => <FindingCard key={i} f={f} onDismiss={f.clave ? () => dismiss(f) : undefined} />)}
             </div>
           ))}
+          {err && <Notice kind="bad">{err}</Notice>}
+          {dismissed.length > 0 && (
+            <details className="find-group">
+              <summary className="small muted" style={{ cursor: "pointer", marginBottom: "0.5rem" }}>
+                <b>{dismissed.length} descartado{dismissed.length > 1 ? "s" : ""}</b> — marcados como «no es un problema»; no cuentan en los totales ni en el documento funcional
+              </summary>
+              {dismissed.map((f, i) => <FindingCard key={i} f={f} onRestore={() => restore(f)} />)}
+            </details>
+          )}
         </>
       )}
     </Section>
   );
 }
 
-function FindingCard({ f }: { f: Finding }) {
+function FindingCard({ f, onDismiss, onRestore }: { f: Finding; onDismiss?: () => void; onRestore?: () => void }) {
   return (
-    <div className={`finding sev-${f.severidad}`}>
+    <div className={`finding sev-${f.severidad} ${f.descartado ? "dismissed" : ""}`}>
       <span className="bar" />
       <div className="finding-body">
         <div className="finding-meta">
@@ -386,6 +479,13 @@ function FindingCard({ f }: { f: Finding }) {
         </div>
         <div className="finding-msg">{f.mensaje}</div>
         {f.sugerencia && <div className="finding-tip"><Icon name="bulb" size={13} /><span><b>Sugerencia:</b> {f.sugerencia}</span></div>}
+        {(onDismiss || onRestore) && (
+          <div className="finding-actions">
+            {f.descartado && <span className="xsmall muted">Descartado por <b>{f.descartado.por}</b> el {fmtDate(f.descartado.fecha)}{f.descartado.motivo ? <>: «{f.descartado.motivo}»</> : ""}</span>}
+            {onDismiss && <button className="link" style={{ paddingLeft: 0 }} onClick={onDismiss} title="Lo saca de los totales y del documento funcional; queda registrado quién y por qué"><Icon name="check" size={13} /> No es un problema</button>}
+            {onRestore && <button className="link" onClick={onRestore}><Icon name="refresh" size={13} /> Restaurar</button>}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -467,6 +567,65 @@ function CasesView({ p, selected, setSelected, onEdit, onRemove, onRegenerate }:
   const selectable = shown.filter((c) => !c.pendiente);
   const allOn = selectable.length > 0 && selectable.every((c) => selected.has(c.id));
   const failed = p.casos.filter((c) => ["FALLO", "ERROR"].includes(lastStatus.get(c.id) ?? "")).length;
+  const [grouped, setGrouped] = useState(() => localStorage.getItem("ntl-casos-por-regla") === "1");
+  const setGroup = (v: boolean) => { setGrouped(v); localStorage.setItem("ntl-casos-por-regla", v ? "1" : "0"); };
+
+  const row = (c: Case) => {
+    const b = p.linea_base[c.id];
+    const st = lastStatus.get(c.id);
+    return (
+      <tr key={c.id} className={c.pendiente ? "is-pending" : ""}>
+        <td><input type="checkbox" disabled={!!c.pendiente} checked={selected.has(c.id)} onChange={() => toggle(c.id)} aria-label={`Seleccionar ${c.id}`} /></td>
+        <td className="nowrap">
+          <div className="stack" style={{ gap: "0.3rem", alignItems: "flex-start" }}>
+            <b className="mono">{c.id}</b>
+            <KindTag kind={c.tipo} />
+            {c.origen !== "generado" && <span className="tag tag-edit">{c.origen}</span>}
+            {c.adabas_real && <span className="tag tag-real" title={c.adabas_motivo}>graba en Adabas</span>}
+          </div>
+        </td>
+        <td style={{ maxWidth: 520 }}>
+          <div className="strong">{c.titulo}</div>
+          <div className="muted small">{c.que_prueba}</div>
+          {c.pendiente && <div className="pending small" style={{ marginTop: 4 }}>▲ <b>A completar:</b> {c.pendiente}</div>}
+          {c.precondiciones?.map((pc, i) => <div key={i} className="small" style={{ marginTop: 4 }}><Icon name="db" size={12} /> {pc}</div>)}
+        </td>
+        <td className="small"><ExpectSummary c={c} /></td>
+        <td className="small nowrap">{b ? <span className="ok-text">✔ {b.aprobado_por}<br /><span className="muted">{fmtDate(b.fecha)}</span></span> : <span className="faint">—</span>}</td>
+        <td className="small nowrap">{st ? <StatusBadge status={st} /> : <span className="faint">—</span>}</td>
+        <td className="nowrap">
+          <button className="link" onClick={() => onEdit(c)} title="Editar"><Icon name="edit" size={14} /><span className="sr-only">Editar</span></button>
+          <button className="link danger" onClick={() => onRemove(c)} title="Borrar"><Icon name="trash" size={14} /><span className="sr-only">Borrar</span></button>
+        </td>
+      </tr>
+    );
+  };
+
+  const head = (
+    <thead>
+      <tr>
+        <th style={{ width: 32 }}>
+          <input type="checkbox" checked={allOn} aria-label="Seleccionar todos los visibles"
+            onChange={() => { const s = new Set(selected); selectable.forEach((c) => (allOn ? s.delete(c.id) : s.add(c.id))); setSelected(s); }} />
+        </th>
+        <th>Caso</th>
+        <th>Qué prueba</th>
+        <th>Qué se espera</th>
+        <th>Línea base</th>
+        <th>Último resultado</th>
+        <th></th>
+      </tr>
+    </thead>
+  );
+
+  // Agrupados por regla, en el orden del fuente; los que no prueban una regla van en "Generales".
+  const rules = new Map(p.analisis.reglas.map((r) => [r.id, r]));
+  const groups = new Map<string, Case[]>();
+  for (const c of shown) {
+    const k = c.regla && rules.has(c.regla) ? c.regla : "";
+    groups.set(k, [...(groups.get(k) ?? []), c]);
+  }
+  const groupList = [...groups.entries()].sort(([x], [y]) => (x === "" ? -1 : y === "" ? 1 : (rules.get(x)!.linea - rules.get(y)!.linea)));
 
   return (
     <>
@@ -483,63 +642,38 @@ function CasesView({ p, selected, setSelected, onEdit, onRemove, onRegenerate }:
           {kinds.map((k) => <option key={k} value={k}>{KIND[k]?.label ?? k}</option>)}
         </select>
         <Search value={q} onChange={setQ} placeholder="Buscar en los casos" />
+        <label className="check" style={{ margin: 0 }} title="Muestra los casos debajo de la regla (IF, DECIDE…) que prueba cada uno">
+          <input type="checkbox" checked={grouped} onChange={(e) => setGroup(e.target.checked)} /> Agrupar por regla
+        </label>
         <span className="grow" />
         <button onClick={() => onEdit("nuevo")}><Icon name="plus" size={14} /> Nuevo caso</button>
         <button onClick={onRegenerate} title="Vuelve a leer el fuente y regenera los casos automáticos"><Icon name="refresh" size={14} /> Volver a analizar</button>
       </div>
 
-      <div className="card flush table-wrap">
+      {grouped && shown.length > 0 ? groupList.map(([id, cs]) => {
+        const r = rules.get(id);
+        const bad = cs.filter((c) => ["FALLO", "ERROR"].includes(lastStatus.get(c.id) ?? "")).length;
+        return (
+          <details className="rule-group" key={id || "generales"} open={groupList.length <= 6 || bad > 0}>
+            <summary>
+              <b className="mono">{r ? r.id : "Generales"}</b>
+              <span className="rule-text">{r ? <><span className="faint">línea {r.linea} · </span><span className="mono">{r.texto}</span></> : "Camino normal, archivo vacío, lote, robustez y otros casos que no apuntan a una regla"}</span>
+              {bad > 0 && <span className="tag sev-alta">{bad} fallaron</span>}
+              <span className="chip">{cs.length} caso{cs.length > 1 ? "s" : ""}</span>
+            </summary>
+            <div className="table-wrap"><table>{head}<tbody>{cs.map(row)}</tbody></table></div>
+          </details>
+        );
+      }) : <div className="card flush table-wrap">
         {shown.length === 0 ? <Empty icon="search" title="No hay casos con este filtro" /> : (
           <table>
-            <thead>
-              <tr>
-                <th style={{ width: 32 }}>
-                  <input type="checkbox" checked={allOn} aria-label="Seleccionar todos los visibles"
-                    onChange={() => { const s = new Set(selected); selectable.forEach((c) => (allOn ? s.delete(c.id) : s.add(c.id))); setSelected(s); }} />
-                </th>
-                <th>Caso</th>
-                <th>Qué prueba</th>
-                <th>Qué se espera</th>
-                <th>Línea base</th>
-                <th>Último resultado</th>
-                <th></th>
-              </tr>
-            </thead>
+            {head}
             <tbody>
-              {shown.map((c) => {
-                const b = p.linea_base[c.id];
-                const st = lastStatus.get(c.id);
-                return (
-                  <tr key={c.id} className={c.pendiente ? "is-pending" : ""}>
-                    <td><input type="checkbox" disabled={!!c.pendiente} checked={selected.has(c.id)} onChange={() => toggle(c.id)} aria-label={`Seleccionar ${c.id}`} /></td>
-                    <td className="nowrap">
-                      <div className="stack" style={{ gap: "0.3rem", alignItems: "flex-start" }}>
-                        <b className="mono">{c.id}</b>
-                        <KindTag kind={c.tipo} />
-                        {c.origen !== "generado" && <span className="tag tag-edit">{c.origen}</span>}
-                        {c.adabas_real && <span className="tag tag-real" title={c.adabas_motivo}>graba en Adabas</span>}
-                      </div>
-                    </td>
-                    <td style={{ maxWidth: 520 }}>
-                      <div className="strong">{c.titulo}</div>
-                      <div className="muted small">{c.que_prueba}</div>
-                      {c.pendiente && <div className="pending small" style={{ marginTop: 4 }}>▲ <b>A completar:</b> {c.pendiente}</div>}
-                      {c.precondiciones?.map((pc, i) => <div key={i} className="small" style={{ marginTop: 4 }}><Icon name="db" size={12} /> {pc}</div>)}
-                    </td>
-                    <td className="small"><ExpectSummary c={c} /></td>
-                    <td className="small nowrap">{b ? <span className="ok-text">✔ {b.aprobado_por}<br /><span className="muted">{fmtDate(b.fecha)}</span></span> : <span className="faint">—</span>}</td>
-                    <td className="small nowrap">{st ? <StatusBadge status={st} /> : <span className="faint">—</span>}</td>
-                    <td className="nowrap">
-                      <button className="link" onClick={() => onEdit(c)} title="Editar"><Icon name="edit" size={14} /><span className="sr-only">Editar</span></button>
-                      <button className="link danger" onClick={() => onRemove(c)} title="Borrar"><Icon name="trash" size={14} /><span className="sr-only">Borrar</span></button>
-                    </td>
-                  </tr>
-                );
-              })}
+              {shown.map(row)}
             </tbody>
           </table>
         )}
-      </div>
+      </div>}
     </>
   );
 }

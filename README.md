@@ -36,7 +36,8 @@ fuente .NSP + data areas ──▶ análisis ──▶ casos + archivos de entra
 - [Qué casos genera](#qué-casos-genera)
 - [Campos sin validar y casos de robustez](#campos-sin-validar-y-casos-de-robustez)
 - [Análisis del programa y revisión del código](#análisis-del-programa-y-revisión-del-código)
-- [Documento funcional](#documento-funcional)
+- [Documento funcional](#documento-funcional) (Word, PDF o Markdown)
+- [Sistema: biblioteca entera e impacto](#sistema-biblioteca-entera-e-impacto)
 - [Cobertura](#cobertura)
 - [Impacto de un cambio de fuente](#impacto-de-un-cambio-de-fuente)
 - [Editar casos y agregar casos propios](#editar-casos-y-agregar-casos-propios)
@@ -286,17 +287,17 @@ ntl analizar ../ejemplos/fuentes/CTAS0020.NSP                      # por pantall
 ntl analizar ../ejemplos/fuentes/CTAS0020.NSP -o CTAS0020-analisis.md
 ```
 
-En la web, el botón **Exportar análisis .md** (arriba a la derecha en la página del programa, apenas lo cargás) y el botón **Análisis** de cada fila de la lista de programas descargan lo mismo (`GET /api/programas/{programa}/analisis.md`). Es un análisis estático: no reemplaza la revisión de quien conoce el programa, pero señala dónde mirar. Para ver cuántos hallazgos de cada tipo salen sobre todos los fuentes del equipo, usá `ntl calibrar`.
+En la web, el menú **Análisis** (arriba a la derecha en la página del programa, y en cada fila de la lista) lo baja en **Word** (`.docx`), **PDF** (abre una página lista para imprimir o guardar como PDF) o **Markdown** (`GET /api/programas/{programa}/analisis.docx|.html|.md`). Desde la línea de comandos, el formato sale de la extensión: `-o X.docx`, `-o X.html` o `-o X.md`. Es un análisis estático: no reemplaza la revisión de quien conoce el programa, pero señala dónde mirar. Para ver cuántos hallazgos de cada tipo salen sobre todos los fuentes del equipo, usá `ntl calibrar`.
 
 ## Documento funcional
 
 Además del análisis técnico, el testlab arma un **documento funcional** del programa, pensado para el área usuaria: describe qué hace hoy el programa, en lenguaje de negocio, para usarlo como base de un pedido de cambio.
 
 ```bash
-ntl funcional CTAS0020 -o CTAS0020-funcional.md
+ntl funcional CTAS0020 -o CTAS0020-funcional.docx     # o .md, o .html para imprimir como PDF
 ```
 
-En la web: botón **Documento funcional .md** en la página del programa y **Funcional** en cada fila de la lista (`GET /api/programas/{programa}/funcional.md`). Tiene:
+En la web: menú **Documento funcional** en la página del programa y **Funcional** en cada fila de la lista, en Word, PDF o Markdown (`GET /api/programas/{programa}/funcional.docx|.html|.md`). Si cargaste la biblioteca y los JCL (ver [Sistema](#sistema-biblioteca-entera-e-impacto)), dice quién llama al programa, en qué job y paso corre y qué dataset es cada work file. Tiene:
 
 1. **Identificación**: programa, tipo, fuentes, versión, y los datos que hay que completar (sistema, área usuaria, frecuencia).
 2. **Objetivo**: el comentario de cabecera del fuente y el resumen de qué hace.
@@ -311,6 +312,34 @@ En la web: botón **Documento funcional .md** en la página del programa y **Fun
 12. **Pedido de cambio**: una plantilla para completar citando reglas (R…), flujos (FA-…) y escenarios (C…).
 
 Es una descripción del código tal como está: lo que no se puede deducir del fuente (objetivo de negocio, área usuaria, para qué sirve cada subrutina) queda marcado _a completar_.
+
+### Hallazgos que no son un problema
+
+Cada hallazgo de la revisión tiene el botón **No es un problema**: pide quién lo descarta y por qué, lo saca de los totales y del documento funcional, y queda en una lista de descartados con **Restaurar**. Se guarda en `descartes.json` del programa con una clave estable (no depende del número de línea), así que sobrevive a cambios del fuente (`POST`/`DELETE /api/programas/{programa}/hallazgos/{clave}/descarte`).
+
+### Casos agrupados por regla
+
+En la pestaña **Casos**, la opción **Agrupar por regla** muestra los casos debajo de la regla (IF, DECIDE…) que prueba cada uno, con el texto de la regla; los que no apuntan a una regla (camino normal, archivo vacío, lote, robustez) van en **Generales**. Los grupos con casos que fallaron se abren solos.
+
+## Sistema: biblioteca entera e impacto
+
+Además de cargar programas sueltos, se puede cargar **la aplicación entera**: programas, subprogramas, data areas, mapas, copycodes, DDMs (`.NSD`) y JCL.
+
+```bash
+ntl biblioteca ./fuentes-de-la-aplicacion     # recorre la carpeta y sus subcarpetas
+```
+
+En la web: **Cargar una biblioteca entera → Elegir carpeta** en la página de programas. Sube los archivos en tandas (primero areas, mapas, DDMs y JCL; después los programas) y muestra el avance (`POST /api/biblioteca`, multipart, campo `archivos`).
+
+Con la biblioteca cargada:
+
+- **DDM**: el análisis completa el formato de cada campo de las vistas con el del DDM y avisa si un `FIND`/`READ ... BY`/`HISTOGRAM` usa un campo que no es descriptor (NAT3061) o que no existe, y si el formato de la vista no coincide con el del DDM. En el resumen del programa aparecen los campos que usa de cada archivo, con su número de file y si son descriptores.
+- **JCL**: lee los pasos que ejecutan Natural (`EXEC PGM=NAT…`, el `LOGON`, el programa y `FIN` del `CMSYNIN`) y los `DD CMWKFnn`. El resumen del programa muestra **en qué job y paso corre** y qué dataset es cada work file. Solo lee: no interpreta procedimientos ni símbolos.
+- **Quién lo usa**: en el resumen de cada programa, los programas que lo llaman (`CALLNAT`, `FETCH`, `PERFORM`, `USING`…).
+- **Sistema** (`#/sistema`, `GET /api/sistema`): cuántos programas hay de cada tipo, cada archivo Adabas con los programas que lo **leen** y los que lo **graban**, los objetos más usados y los que se llaman pero no están cargados.
+- **Análisis de impacto** (`GET /api/sistema/buscar?q=`): «¿qué programas toco si cambio esto?». Se busca por subprograma, subrutina, data area, mapa, archivo Adabas (nombre del DDM o número de file) o campo de Adabas, y dice qué programas lo usan, cómo y en qué líneas.
+
+La lista de programas se pagina y se busca, para trabajar con miles.
 
 ## Cobertura
 
@@ -552,14 +581,15 @@ Analiza **todos** los programas y subprogramas de una carpeta (por ejemplo, el r
 ## Línea de comandos
 
 ```
-ntl analizar FUENTE [-I carpeta-data-areas] [-json] [-o analisis.md]
+ntl analizar FUENTE [-I carpeta-data-areas] [-json] [-o analisis.md|.docx|.html]
                                                         qué hace, relaciones, revisión del código y los casos que generaría
 ntl importar FUENTE [DATA-AREAS...]                     carga el programa, genera sus casos y muestra el impacto
+ntl biblioteca CARPETA                                  carga la aplicación entera (programas, areas, mapas, DDMs, JCL)
 ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]
                                                         ejecuta y compara con la línea base
 ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-casos ...]   fija las salidas de la corrida como línea base
 ntl reporte PROGRAMA CORRIDA [-o reporte.md | paquete.zip]
-ntl funcional PROGRAMA [-o funcional.md]                documento funcional: reglas de negocio, casos de uso, plantilla de cambio
+ntl funcional PROGRAMA [-o funcional.md|.docx|.html]    documento funcional: reglas de negocio, casos de uso, plantilla de cambio
 ntl preparar PROGRAMA -o CARPETA [-casos ...] [-hlq X]  entradas EBCDIC + JCL por caso, sin tocar el host
 ntl precondiciones PROGRAMA [-fuente X.NSP] [-casos ...] [-confirmar]
                                                         verifica en Adabas (solo lectura) los datos que piden los casos
@@ -632,6 +662,10 @@ pruebas/
       C03/salidas/ ...              salidas obtenidas, log.txt
     linea-base/C03/...              salidas fijadas como línea base; linea-base.json dice de qué corrida y quién
     aprobaciones.json               historial: quién fijó la línea base, cuándo y desde qué corrida
+    descartes.json                  hallazgos marcados como «no es un problema» (quién, cuándo y por qué)
+    referencias.json                qué usa el programa (para el sistema y el impacto)
+  biblioteca/                       data areas, mapas, copycodes y DDMs compartidos (ntl biblioteca)
+    jcl/  jcl-indice.json           los JCL y en qué job y paso corre cada programa
 ```
 
 ## Seguridad

@@ -229,6 +229,22 @@ export function OutputView({ o }: { o: Output }) {
   return <pre className="code">{o.texto || "(vacío)"}</pre>;
 }
 
+/** Menú para bajar un documento del programa en Markdown, Word o HTML imprimible (PDF). */
+export function DownloadMenu({ prog, kind, label, icon = "download", small }: { prog: string; kind: "analisis" | "funcional"; label: string; icon?: string; small?: boolean }) {
+  const base = `/api/programas/${encodeURIComponent(prog)}/${kind}`;
+  const name = `${prog}-${kind}`;
+  return (
+    <details className={`dl-menu ${small ? "small" : ""}`} onClick={(e) => e.stopPropagation()}>
+      <summary className="button"><Icon name={icon} size={14} /> {label} <span className="caret">▾</span></summary>
+      <div className="dl-pop" role="menu">
+        <a role="menuitem" href={`${base}.docx`} download={`${name}.docx`}><b>Word</b><span>.docx, para editar y compartir</span></a>
+        <a role="menuitem" href={`${base}.html`} target="_blank" rel="noopener"><b>PDF / imprimir</b><span>se abre listo para guardar como PDF</span></a>
+        <a role="menuitem" href={`${base}.md`} download={`${name}.md`}><b>Markdown</b><span>.md, para el repositorio o la wiki</span></a>
+      </div>
+    </details>
+  );
+}
+
 export function Section({ title, icon, sub, actions, children }: { title: ReactNode; icon?: string; sub?: ReactNode; actions?: ReactNode; children: ReactNode }) {
   return (
     <section className="section">

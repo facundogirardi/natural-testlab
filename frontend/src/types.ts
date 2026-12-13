@@ -46,7 +46,11 @@ export interface Analysis {
   advertencias: string[];
   campos_entrada?: FieldCheck[];
   revision?: Review;
+  ddms?: Record<string, DDM>;
 }
+
+export interface DDMField { nivel: number; corto: string; nombre: string; tipo?: string; formato?: string; largo?: number; decimales?: number; descriptor?: string; observacion?: string }
+export interface DDM { nombre: string; db?: number; file?: number; campos?: DDMField[] }
 
 export type Severity = "alta" | "media" | "baja" | "info";
 
@@ -57,6 +61,9 @@ export interface Finding {
   campo?: string;
   mensaje: string;
   sugerencia?: string;
+  /** identificador estable del hallazgo, para descartarlo */
+  clave?: string;
+  descartado?: { por: string; motivo?: string; fecha: string };
 }
 
 export interface Relation { tipo: string; nombre: string; detalle?: string; lineas?: number[]; nota?: string }
@@ -208,6 +215,26 @@ export interface ProgramSummary {
   cobertura?: number;
   /** % de reglas ejecutadas en la última corrida que midió (-1 = nunca se midió) */
   cobertura_medida?: number;
+  comentario?: string;
+  hallazgos?: Partial<Record<Severity, number>>;
+}
+
+export interface JobStep { job: string; archivo: string; paso: string; pgm: string; biblioteca: string; programas: string[]; dds?: Record<string, string>; comentario?: string }
+export interface Caller { programa: string; tipo: string; lineas?: number[] }
+export interface Usage { llamado_por: Caller[] | null; jobs: JobStep[] | null }
+export interface Hit { programa: string; como: string; detalle?: string; lineas?: number[] }
+export interface LibraryResult { programas: string[] | null; objetos: number; jcl: number; errores?: Record<string, string>; repetidos?: string[]; ignorados?: number }
+export interface FileSummary { ddm: string; file?: number; leen: string[] | null; graban: string[] | null }
+export interface CalledObject { nombre: string; tipo: string; usos: number; usado_por?: string[] }
+export interface SystemSummary {
+  programas: number;
+  por_tipo: Record<string, number>;
+  archivos: FileSummary[];
+  mas_usados: CalledObject[];
+  no_cargados: CalledObject[];
+  hallazgos: Partial<Record<Severity, number>>;
+  con_job: number;
+  generado: string;
 }
 
 export interface Output {

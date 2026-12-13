@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
-import type { ProgramDetail, ProgramSummary } from "../types";
-import { Empty, Icon, Meter, RunMini, Search, Segmented, TYPE_ICON, TYPE_LABEL } from "../components/UI";
+import type { LibraryResult, ProgramDetail, ProgramSummary } from "../types";
+import { DownloadMenu, Empty, Icon, Meter, RunMini, Search, Segmented, TYPE_ICON, TYPE_LABEL } from "../components/UI";
+
+const PAGE = 50;
+const PROGRAM_EXT = /\.(nsp|nsn)$/i;
+const SOURCE_EXT = /\.(nsp|nsn|nsl|nsa|nsg|nsm|nsc|nsd|nss|nsh|jcl|job|cntl)$/i;
 
 type Filter = "todos" | "batch" | "online" | "subprograma";
 
@@ -12,10 +16,45 @@ export default function Programs() {
   const [over, setOver] = useState(false);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("todos");
+  const [limit, setLimit] = useState(PAGE);
+  const [lib, setLib] = useState<{ done: number; total: number; res: LibraryResult } | null>(null);
 
-  useEffect(() => {
-    api.get<ProgramSummary[]>("/api/programas").then(setList).catch((e: Error) => setError(e.message));
-  }, []);
+  const reload = () => api.get<ProgramSummary[]>("/api/programas").then(setList).catch((e: Error) => setError(e.message));
+  useEffect(() => { reload(); }, []);
+  useEffect(() => setLimit(PAGE), [q, filter]);
+
+  /** Carga una carpeta entera en tandas: primero data areas, mapas, DDMs y JCL; después los programas. */
+  async function uploadLibrary(files: FileList | null) {
+    const all = [...(files ?? [])].filter((f) => SOURCE_EXT.test(f.name));
+    if (!all.length) { setError("La carpeta no tiene fuentes Natural (.NSP, .NSN, .NSL, .NSA, .NSM, .NSD…) ni JCL."); return; }
+    all.sort((x, y) => Number(PROGRAM_EXT.test(x.name)) - Number(PROGRAM_EXT.test(y.name)));
+    const res: LibraryResult = { programas: [], objetos: 0, jcl: 0, errores: {}, repetidos: [], ignorados: 0 };
+    setError("");
+    setLib({ done: 0, total: all.length, res });
+    let i = 0;
+    while (i < all.length) {
+      const form = new FormData();
+      let size = 0, n = 0;
+      // tandas chicas de programas (se analizan uno por uno) y grandes del resto
+      const max = PROGRAM_EXT.test(all[i].name) ? 40 : 400;
+      while (i < all.length && n < max && size < 24 << 20) {
+        form.append("archivos", all[i], all[i].webkitRelativePath || all[i].name);
+        size += all[i].size; n++; i++;
+      }
+      try {
+        const r = await api.upload<LibraryResult>("/api/biblioteca", form);
+        res.programas!.push(...(r.programas ?? []));
+        res.objetos += r.objetos; res.jcl += r.jcl; res.ignorados! += r.ignorados ?? 0;
+        Object.assign(res.errores!, r.errores ?? {});
+        res.repetidos!.push(...(r.repetidos ?? []));
+      } catch (e) {
+        setError((e as Error).message);
+        break;
+      }
+      setLib({ done: i, total: all.length, res: { ...res } });
+    }
+    reload();
+  }
 
   async function upload(files: FileList | null) {
     if (!files?.length) return;
@@ -36,6 +75,7 @@ export default function Programs() {
   const shown = (list ?? []).filter((p) => (filter === "todos" || p.tipo === filter) && p.programa.toLowerCase().includes(q.trim().toLowerCase()));
   const count = (t: Filter) => (list ?? []).filter((p) => t === "todos" || p.tipo === t).length;
   const open = (p: string) => (location.hash = `#/p/${encodeURIComponent(p)}`);
+  const errs = Object.entries(lib?.res.errores ?? {});
 
   return (
     <section>
@@ -82,7 +122,7 @@ export default function Programs() {
                   </tr>
                 </thead>
                 <tbody>
-                  {shown.map((p) => {
+                  {shown.slice(0, limit).map((p) => {
                     const r = p.ultima_corrida;
                     return (
                       <tr key={p.programa} className="clickable" onClick={() => open(p.programa)}>
@@ -94,7 +134,9 @@ export default function Programs() {
                               <span className="xsmall muted">
                                 {TYPE_LABEL[p.tipo] ?? p.tipo}
                                 {p.advertencias > 0 && <span className="pending"> · ▲ {p.advertencias} advertencia{p.advertencias > 1 ? "s" : ""}</span>}
+                                {(p.hallazgos?.alta ?? 0) > 0 && <span className="error-text"> · {p.hallazgos!.alta} hallazgo{p.hallazgos!.alta! > 1 ? "s" : ""} grave{p.hallazgos!.alta! > 1 ? "s" : ""}</span>}
                               </span>
+                              {p.comentario && <span className="xsmall faint" style={{ maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={p.comentario}>{p.comentario}</span>}
                             </span>
                           </div>
                         </td>
@@ -126,20 +168,22 @@ export default function Programs() {
                           ) : <span className="faint small">sin corridas</span>}
                         </td>
                         <td className="nowrap">
-                          <a className="button" href={`/api/programas/${encodeURIComponent(p.programa)}/analisis.md`} download={`${p.programa}-analisis.md`}
-                            onClick={(e) => e.stopPropagation()} title={`Exportar el análisis de ${p.programa} en Markdown`}>
-                            <Icon name="download" size={14} /> Análisis
-                          </a>{" "}
-                          <a className="button" href={`/api/programas/${encodeURIComponent(p.programa)}/funcional.md`} download={`${p.programa}-funcional.md`}
-                            onClick={(e) => e.stopPropagation()} title={`Documento funcional de ${p.programa} (casos de uso, reglas de negocio, plantilla de cambio) en Markdown`}>
-                            <Icon name="report" size={14} /> Funcional
-                          </a>
+                          <DownloadMenu small prog={p.programa} kind="analisis" label="Análisis" />{" "}
+                          <DownloadMenu small prog={p.programa} kind="funcional" label="Funcional" icon="report" />
                         </td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
+              {shown.length > limit && (
+                <div className="toolbar" style={{ padding: "0.75rem 1.5rem", margin: 0 }}>
+                  <span className="small muted">Mostrando {limit} de {shown.length}. Usá el buscador para ir directo a uno.</span>
+                  <span className="grow" />
+                  <button onClick={() => setLimit(limit + PAGE * 4)}>Ver {Math.min(PAGE * 4, shown.length - limit)} más</button>
+                  <button className="link" onClick={() => setLimit(shown.length)}>ver todos</button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -163,6 +207,40 @@ export default function Programs() {
               Si el programa ya existía, se reemplaza el fuente y se conservan los casos editados a mano.
             </p>
             {error && <p className="error">{error}</p>}
+          </div>
+
+          <div className="card">
+            <h2>Cargar una biblioteca entera</h2>
+            <p className="small muted">
+              Elegí la carpeta con todos los fuentes de la aplicación (programas, subprogramas, data areas, mapas, DDMs <code>.NSD</code> y JCL).
+              Así el análisis encuentra las areas y los DDMs, y podés ver el <a href="#/sistema">sistema</a>: quién llama a quién, qué programas tocan cada archivo y en qué job corre cada uno.
+            </p>
+            <label className="button" style={{ marginTop: "0.25rem" }}>
+              <Icon name="upload" size={14} /> {lib && lib.done < lib.total ? "Cargando…" : "Elegir carpeta"}
+              <input type="file" multiple hidden disabled={!!lib && lib.done < lib.total}
+                ref={(el) => { if (el) { el.setAttribute("webkitdirectory", ""); el.setAttribute("directory", ""); } }}
+                onChange={(e) => { uploadLibrary(e.target.files); e.target.value = ""; }} />
+            </label>
+            {lib && (
+              <>
+                <div className="progress" style={{ marginTop: "0.75rem" }} role="progressbar" aria-valuemin={0} aria-valuemax={lib.total} aria-valuenow={lib.done}>
+                  <span style={{ width: `${Math.round((lib.done / lib.total) * 100)}%` }} />
+                </div>
+                <p className="xsmall muted" style={{ marginTop: 4 }}>{lib.done} de {lib.total} archivos{lib.done < lib.total ? " · los programas se analizan uno por uno, puede tardar" : " · listo"}</p>
+                <div className="lib-result">
+                  <div><b>{lib.res.programas?.length ?? 0}</b><span>programas</span></div>
+                  <div><b>{lib.res.objetos}</b><span>areas, mapas, DDMs</span></div>
+                  <div><b>{lib.res.jcl}</b><span>JCL</span></div>
+                </div>
+                {errs.length > 0 && (
+                  <details className="small" style={{ marginTop: "0.5rem" }}>
+                    <summary className="error-text">{errs.length} no se pudieron analizar</summary>
+                    <ul className="plain">{errs.slice(0, 50).map(([k, v]) => <li key={k}><span className="mono">{k}</span>: {v}</li>)}</ul>
+                  </details>
+                )}
+                {lib.done === lib.total && <p style={{ marginTop: "0.6rem" }}><a className="button primary" href="#/sistema"><Icon name="grid" size={14} /> Ver el sistema</a></p>}
+              </>
+            )}
           </div>
         </div>
       </div>

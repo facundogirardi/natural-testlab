@@ -1,6 +1,8 @@
 package natural
 
 import (
+	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"regexp"
@@ -8,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Review es la revisión estática del programa: qué hace, con qué se relaciona y lo que conviene
@@ -41,6 +44,25 @@ type Finding struct {
 	Field    string `json:"campo,omitempty"`
 	Message  string `json:"mensaje"`
 	Hint     string `json:"sugerencia,omitempty"`
+	// Key identifica el hallazgo aunque se muevan las líneas del fuente (sirve para descartarlo).
+	Key string `json:"clave"`
+	// Dismissed: alguien decidió que no es un problema (no se cuenta ni sale en los reportes).
+	Dismissed *Dismissal `json:"descartado,omitempty"`
+}
+
+// Dismissal es la decisión de que un hallazgo no es un problema.
+type Dismissal struct {
+	By     string    `json:"por"`
+	Reason string    `json:"motivo,omitempty"`
+	At     time.Time `json:"fecha"`
+}
+
+var digitsRe = regexp.MustCompile(`\d+`)
+
+// FindingKey: categoría, campo y mensaje sin números (las líneas cambian al editar el fuente).
+func FindingKey(f Finding) string {
+	sum := sha1.Sum([]byte(f.Category + "|" + f.Field + "|" + digitsRe.ReplaceAllString(f.Message, "#")))
+	return hex.EncodeToString(sum[:6])
 }
 
 // Severidades, de mayor a menor.
@@ -574,6 +596,7 @@ func (rv *reviewer) add(f Finding) {
 		return
 	}
 	rv.seen[key] = true
+	f.Key = FindingKey(f)
 	rv.out = append(rv.out, f)
 }
 
@@ -605,6 +628,7 @@ func (a *Analysis) review(src string, sts []stmt) *Review {
 	rv.inputFields()
 	rv.runtime()
 	rv.adabas()
+	rv.ddmChecks()
 	sevRank := map[string]int{SevHigh: 0, SevMed: 1, SevLow: 2, SevInfo: 3}
 	sort.SliceStable(rv.out, func(i, j int) bool {
 		if sevRank[rv.out[i].Severity] != sevRank[rv.out[j].Severity] {
@@ -643,7 +667,7 @@ func headerComment(src string) []string {
 		}
 		t = strings.TrimSpace(commentStripRe.ReplaceAllString(t, ""))
 		t = strings.TrimSpace(strings.TrimRight(t, "*"))
-		if t == "" || strings.Trim(t, "-=_*. ") == "" {
+		if t == "" || strings.Trim(t, "-=_*. ") == "" || sourceHeader(t) {
 			continue
 		}
 		out = append(out, t)
@@ -652,6 +676,13 @@ func headerComment(src string) []string {
 		}
 	}
 	return out
+}
+
+// sourceHeader reconoce el encabezado que agregan NaturalONE y SYSOBJH al exportar un fuente
+// (">Natural Source Header", ":Mode S", ":CP", ":LineIncrement 10", "<Natural Source Header"):
+// no es parte del comentario del programa.
+func sourceHeader(t string) bool {
+	return strings.Contains(t, "Natural Source Header") || (strings.HasPrefix(t, ":") && len(t) > 1 && t[1] >= 'A' && t[1] <= 'Z')
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2279,12 +2310,18 @@ func (a *Analysis) describe(comment []string) string {
 	for _, wf := range a.WorkFilesIn {
 		in = append(in, fmt.Sprintf("el work file %d (%s)", wf.Number, strings.Join(wf.Fields, ", ")))
 	}
+	said := map[string]bool{} // el mismo mapa se muestra varias veces (por ejemplo, después de un error)
 	for _, sc := range a.Screens {
+		var s string
 		switch {
 		case sc.Map != "" && a.Kind == KindOnline:
-			in = append(in, fmt.Sprintf("la pantalla del mapa %s (%s)", sc.Map, listOr(sc.Fields, "solo teclas")))
+			s = fmt.Sprintf("la pantalla del mapa %s (%s)", sc.Map, listOr(sc.Fields, "solo teclas"))
 		case len(sc.Fields) > 0:
-			in = append(in, fmt.Sprintf("los datos del INPUT (%s)", strings.Join(sc.Fields, ", ")))
+			s = fmt.Sprintf("los datos del INPUT (%s)", strings.Join(sc.Fields, ", "))
+		}
+		if s != "" && !said[s] {
+			said[s] = true
+			in = append(in, s)
 		}
 	}
 	if len(a.Parameters) > 0 {

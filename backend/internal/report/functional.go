@@ -18,8 +18,11 @@ import (
 // flujos alternativos, escenarios de aceptación (de los casos de prueba), mensajes, dependencias,
 // puntos de atención y una plantilla para pedir un cambio. Describe el comportamiento actual tal
 // como está codificado: el área funcional lo completa y lo usa como base de un pedido de cambio.
-func FunctionalMarkdown(w io.Writer, p *engine.Program, generated time.Time) error {
+//
+// u (opcional) dice quién usa el programa y en qué jobs corre; sale de la biblioteca cargada.
+func FunctionalMarkdown(w io.Writer, p *engine.Program, u *engine.Usage, generated time.Time) error {
 	f := newFunctional(p)
+	f.u = u
 	f.write(generated)
 	_, err := io.WriteString(w, f.b.String())
 	return err
@@ -32,6 +35,7 @@ type functional struct {
 	fields map[string]*natural.Field
 	checks map[string]natural.FieldCheck
 	subs   map[string]string // subrutina interna → qué hace
+	u      *engine.Usage     // quién lo usa y dónde corre (puede ser nil)
 }
 
 func newFunctional(p *engine.Program) *functional {
@@ -120,7 +124,7 @@ func (f *functional) execution() {
 	switch a.Kind {
 	case "online":
 		b.WriteString("Es un programa **online**: el usuario trabaja en una pantalla de la transacción.\n\n")
-		for _, s := range a.Screens {
+		for _, s := range uniqueScreens(a.Screens) {
 			name := "una pantalla (INPUT)"
 			if s.Map != "" {
 				name = "el mapa `" + s.Map + "`"
@@ -135,7 +139,7 @@ func (f *functional) execution() {
 		if len(a.Parameters) > 0 {
 			fmt.Fprintf(b, "- Parámetros: %s.\n", f.fieldList(a.Parameters))
 		}
-		fmt.Fprintf(b, "- Programas que lo invocan: %s\n", toFill)
+		fmt.Fprintf(b, "- Programas que lo invocan: %s\n", f.callers())
 	default:
 		b.WriteString("Es un programa **batch**: corre en un paso de un job (JCL), sin intervención del usuario.\n\n")
 		for _, wf := range a.WorkFilesIn {
@@ -147,7 +151,10 @@ func (f *functional) execution() {
 		for _, r := range a.Reports {
 			fmt.Fprintf(b, "- Emite el reporte %d (DD `%s`).\n", r.Number, reportDD(r.Number))
 		}
-		fmt.Fprintf(b, "- Job y cadena en la que corre: %s\n", toFill)
+		f.jobs()
+	}
+	if a.Kind == "online" && f.u != nil && len(f.u.CalledBy) > 0 {
+		fmt.Fprintf(b, "- Se llega desde: %s\n", f.callers())
 	}
 	if rcs := f.returnCodes(); len(rcs) > 0 {
 		fmt.Fprintf(b, "- Termina con código de retorno distinto de 0: %s.\n", strings.Join(rcs, "; "))
@@ -192,7 +199,7 @@ func (f *functional) inputs() {
 		fmt.Fprintf(b, "### Work file %d (registro de %d bytes)\n\n", wf.Number, wf.Bytes)
 		f.fieldTable(wf.Fields, true)
 	}
-	for _, s := range a.Screens {
+	for _, s := range uniqueScreens(a.Screens) {
 		any = true
 		if s.Map != "" {
 			fmt.Fprintf(b, "### Pantalla: mapa `%s`\n\n", s.Map)
@@ -331,18 +338,28 @@ func (f *functional) adabas() {
 		b.WriteString("No accede a Adabas.\n\n")
 		return
 	}
-	b.WriteString("| Archivo | Operación | Por | Línea |\n|---|---|---|---:|\n")
+	b.WriteString("| Archivo | File | Operación | Por | Línea |\n|---|---:|---|---|---:|\n")
 	for _, d := range a.Adabas {
+		file, ddm := "—", a.DDMs[d.DDM]
+		if ddm != nil && ddm.File > 0 {
+			file = fmt.Sprint(ddm.File)
+		}
 		by := "—"
 		if d.Descriptor != "" {
 			by = "`" + d.Descriptor + "`"
 			if d.Value != "" {
 				by += " = `" + d.Value + "`"
 			}
+			if ddm != nil {
+				if df, ok := ddm.Field(d.Descriptor); ok && df.Remark != "" {
+					by += " (" + df.Remark + ")"
+				}
+			}
 		}
-		fmt.Fprintf(b, "| `%s` | %s | %s | %d |\n", orDefault(d.DDM, d.View), orDefault(dbOp[d.Statement], d.Statement), cell(by), d.Line)
+		fmt.Fprintf(b, "| `%s` | %s | %s | %s | %d |\n", orDefault(d.DDM, d.View), file, orDefault(dbOp[d.Statement], d.Statement), cell(by), d.Line)
 	}
 	b.WriteString("\n")
+	f.ddmFields()
 	if pre := f.preconditions(); len(pre) > 0 {
 		b.WriteString("Datos que tienen que existir en la base para el camino normal:\n\n")
 		for _, x := range pre {
@@ -359,6 +376,85 @@ func (f *functional) preconditions() []string {
 		}
 	}
 	return nil
+}
+
+// ddmFields: los campos de Adabas que usa, con la observación del DDM (si se cargó).
+func (f *functional) ddmFields() {
+	b := &f.b
+	any := false
+	for _, v := range f.a.Data.Roots {
+		d := f.a.DDMs[v.DDM]
+		if v.DDM == "" || d == nil || len(v.Children) == 0 {
+			continue
+		}
+		for _, c := range v.Children {
+			df, ok := d.Field(c.Name)
+			if !ok {
+				continue
+			}
+			if !any {
+				b.WriteString("Campos de Adabas que usa (según el DDM):\n\n| Archivo | Campo | Formato | Clave | Observación del DDM |\n|---|---|---|---|---|\n")
+				any = true
+			}
+			key := "—"
+			if df.IsKey() {
+				key = orDefault(map[string]string{"D": "descriptor", "U": "única", "S": "superdescriptor", "P": "fonética", "H": "hiperdescriptor"}[df.Descriptor], df.Descriptor)
+			}
+			fmt.Fprintf(b, "| `%s` | `%s` | %s | %s | %s |\n", d.Name, df.Name, fmtLen(df.Format, df.Length, df.Decimals), key, orDefault(cell(df.Remark), "—"))
+		}
+	}
+	if any {
+		b.WriteString("\n")
+	}
+}
+
+func fmtLen(format string, length, dec int) string {
+	if format == "" {
+		return "grupo"
+	}
+	s := fmt.Sprintf("%s%d", format, length)
+	if dec > 0 {
+		s += fmt.Sprintf(".%d", dec)
+	}
+	return s
+}
+
+// callers: los programas que lo usan (CALLNAT, FETCH, PERFORM), según la biblioteca cargada.
+func (f *functional) callers() string {
+	if f.u == nil || len(f.u.CalledBy) == 0 {
+		return toFill + " (no se encontró en los programas cargados)"
+	}
+	var out []string
+	for _, c := range f.u.CalledBy {
+		out = append(out, fmt.Sprintf("`%s` (%s)", c.Program, c.Kind))
+	}
+	return joinMax(out, 15)
+}
+
+// jobs: en qué jobs y pasos corre, con los datasets de sus work files.
+func (f *functional) jobs() {
+	b := &f.b
+	if f.u == nil || len(f.u.Jobs) == 0 {
+		fmt.Fprintf(b, "- Job y cadena en la que corre: %s (no se encontró en los JCL cargados)\n", toFill)
+		return
+	}
+	for _, s := range f.u.Jobs {
+		fmt.Fprintf(b, "- Corre en el job **%s**, paso `%s` (miembro %s, biblioteca %s).", s.Job, s.Step, s.File, orDefault(s.Library, "—"))
+		if s.Comment != "" {
+			fmt.Fprintf(b, " Comentario del JCL: «%s».", s.Comment)
+		}
+		b.WriteString("\n")
+		for _, wf := range f.a.WorkFilesIn {
+			if ds := s.WorkFile(wf.Number); ds != "" {
+				fmt.Fprintf(b, "  - Work file %d de entrada: `%s`\n", wf.Number, ds)
+			}
+		}
+		for _, wf := range uniqWF(f.a.WorkFilesOut) {
+			if ds := s.WorkFile(wf.Number); ds != "" {
+				fmt.Fprintf(b, "  - Work file %d de salida: `%s`\n", wf.Number, ds)
+			}
+		}
+	}
 }
 
 // ---------- 7. Reglas ----------
@@ -989,7 +1085,7 @@ func (f *functional) attention() {
 	var notes []natural.Finding
 	if a.Review != nil {
 		for _, x := range a.Review.Findings {
-			if x.Severity == natural.SevHigh || x.Severity == natural.SevMed {
+			if x.Dismissed == nil && (x.Severity == natural.SevHigh || x.Severity == natural.SevMed) {
 				notes = append(notes, x)
 			}
 		}
@@ -1202,4 +1298,19 @@ func short(h string) string {
 		return h[:10]
 	}
 	return h
+}
+
+// uniqueScreens saca las pantallas repetidas: el mismo mapa con los mismos campos se muestra
+// varias veces (al entrar, después de un error...) pero para el documento es una sola.
+func uniqueScreens(xs []natural.Screen) []natural.Screen {
+	seen := map[string]bool{}
+	var out []natural.Screen
+	for _, s := range xs {
+		k := s.Map + "|" + strings.Join(s.Fields, ",")
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }

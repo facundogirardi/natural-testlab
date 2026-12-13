@@ -41,6 +41,8 @@ type Engine struct {
 	Runner runner.Runner
 	Now    func() time.Time
 	masks  []*regexp.Regexp
+	sys    systemCache
+	sums   summaryCache
 }
 
 // Open arma el motor con la configuración de la raíz (ntl.json; si no existe, la crea).
@@ -128,15 +130,7 @@ func (e *Engine) analyze(prog, mainFile string) (*Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	load := func(area string) string {
-		for _, ext := range areaExt {
-			if b, err := os.ReadFile(filepath.Join(dir, strings.ToUpper(area)+ext)); err == nil {
-				return string(b)
-			}
-		}
-		return ""
-	}
-	a := natural.Analyze(mainFile, string(src), load)
+	a := natural.Analyze(mainFile, string(src), e.loader(dir))
 	a.Program = prog
 	generated := casegen.Generate(a)
 
@@ -171,6 +165,10 @@ func (e *Engine) analyze(prog, mainFile string) (*Program, error) {
 	if err := e.Store.WriteJSON(prog, cases, "casos.json"); err != nil {
 		return nil, err
 	}
+	if err := e.Store.WriteJSON(prog, refsOf(a), "referencias.json"); err != nil {
+		return nil, err
+	}
+	e.invalidateSystem()
 	if oldA != nil && oldMeta.SourceHash != p.SourceHash {
 		base, _ := e.Baseline(prog)
 		im := computeImpact(oldA, a, old, cases, base)
@@ -179,6 +177,7 @@ func (e *Engine) analyze(prog, mainFile string) (*Program, error) {
 			return nil, err
 		}
 	}
+	e.markDismissed(p)
 	return p, nil
 }
 
@@ -248,6 +247,7 @@ func (e *Engine) Load(prog string) (*Program, error) {
 	for _, en := range entries {
 		p.Files = append(p.Files, en.Name())
 	}
+	e.markDismissed(p)
 	return p, nil
 }
 

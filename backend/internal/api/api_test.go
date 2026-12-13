@@ -261,3 +261,93 @@ func TestEstadoParaPases(t *testing.T) {
 		t.Fatalf("con línea base y sin fallas está OK: %v", st["CTAS0020"])
 	}
 }
+
+func TestBibliotecaYSistema(t *testing.T) {
+	h := newServer(t, "")
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	add := func(name string, b []byte) {
+		fw, _ := mw.CreateFormFile("archivos", name)
+		fw.Write(b)
+	}
+	for _, n := range []string{"CTAS0020.NSP", "CTAS020L.NSL", "CLIM0100.NSP"} {
+		b, err := os.ReadFile(filepath.Join("../../../ejemplos/fuentes", n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		add("app/"+n, b)
+	}
+	add("app/jcl/CTASJOB.JCL", []byte("//CTASJOB  JOB CLASS=A\n//PASO10   EXEC PGM=NATBATCH\n//CMWKF01  DD DSN=CTAS.MOVIM.DIA,DISP=SHR\n//CMSYNIN  DD *\nLOGON CTAS\nCTAS0020\nFIN\n/*\n"))
+	add("app/LEEME.TXT", []byte("x"))
+	mw.Close()
+	r := httptest.NewRequest("POST", "/api/biblioteca", &buf)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var res engine.LibraryResult
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &res) != nil {
+		t.Fatalf("biblioteca: %d %s", w.Code, w.Body)
+	}
+	if len(res.Programs) != 2 || res.Objects != 1 || res.JCL != 1 || res.Ignored != 1 {
+		t.Fatalf("resultado de la carga: %+v", res)
+	}
+
+	w = do(t, h, "GET", "/api/sistema", nil, nil)
+	var sum engine.SystemSummary
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &sum) != nil || sum.Programs != 2 || sum.WithJobs != 1 {
+		t.Fatalf("sistema: %d %s", w.Code, w.Body)
+	}
+	if w := do(t, h, "GET", "/api/sistema/buscar?q=CTAS020L", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"programa":"CTAS0020"`) {
+		t.Fatalf("buscar: %d %s", w.Code, w.Body)
+	}
+	if w := do(t, h, "GET", "/api/programas/CTAS0020/usos", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"CTASJOB"`) {
+		t.Fatalf("usos: %d %s", w.Code, w.Body)
+	}
+
+	for _, kind := range []string{"analisis", "funcional"} {
+		w := do(t, h, "GET", "/api/programas/CTAS0020/"+kind+".docx", nil, nil)
+		if w.Code != 200 || !strings.Contains(w.Header().Get("Content-Disposition"), "CTAS0020-"+kind+".docx") {
+			t.Fatalf("%s.docx: %d", kind, w.Code)
+		}
+		if _, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len())); err != nil {
+			t.Fatalf("%s.docx no es un zip: %v", kind, err)
+		}
+		w = do(t, h, "GET", "/api/programas/CTAS0020/"+kind+".html", nil, nil)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "<h1") {
+			t.Fatalf("%s.html: %d", kind, w.Code)
+		}
+	}
+	if w := do(t, h, "GET", "/api/programas/CTAS0020/funcional.md", nil, nil); !strings.Contains(w.Body.String(), "CTASJOB") {
+		t.Fatalf("el funcional debería decir en qué job corre:\n%s", w.Body)
+	}
+
+	// Descartar un hallazgo y restaurarlo.
+	var det struct {
+		Analysis struct {
+			Review struct {
+				Findings []struct {
+					Key       string          `json:"clave"`
+					Dismissed json.RawMessage `json:"descartado"`
+				} `json:"hallazgos"`
+			} `json:"revision"`
+		} `json:"analisis"`
+	}
+	json.Unmarshal(do(t, h, "GET", "/api/programas/CTAS0020", nil, nil).Body.Bytes(), &det)
+	fs := det.Analysis.Review.Findings
+	if len(fs) == 0 || fs[0].Key == "" {
+		t.Skipf("CTAS0020 no tiene hallazgos para descartar")
+	}
+	url := "/api/programas/CTAS0020/hallazgos/" + fs[0].Key + "/descarte"
+	if w := do(t, h, "POST", url, map[string]string{"motivo": "x"}, nil); w.Code != 400 {
+		t.Fatalf("descartar sin quién: %d", w.Code)
+	}
+	if w := do(t, h, "POST", url, map[string]string{"por": "Ana", "motivo": "es a propósito"}, nil); w.Code != 200 || !strings.Contains(w.Body.String(), `"motivo":"es a propósito"`) {
+		t.Fatalf("descartar: %d %s", w.Code, w.Body)
+	}
+	if w := do(t, h, "DELETE", url, nil, nil); w.Code != 200 || strings.Contains(w.Body.String(), `"descartado"`) {
+		t.Fatalf("restaurar: %d", w.Code)
+	}
+	if w := do(t, h, "POST", "/api/programas/CTAS0020/hallazgos/no..valida/descarte", map[string]string{"por": "Ana"}, nil); w.Code != 400 {
+		t.Fatalf("clave inválida: %d", w.Code)
+	}
+}

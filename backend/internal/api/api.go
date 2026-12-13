@@ -48,8 +48,17 @@ func (s *Server) Handler(staticDir string) http.Handler {
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}", s.getRun)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/casos/{id}", s.caseFiles)
 	mux.HandleFunc("POST /api/programas/{p}/corridas/{r}/aprobacion", s.approve)
-	mux.HandleFunc("GET /api/programas/{p}/analisis.md", s.analysisMD)
-	mux.HandleFunc("GET /api/programas/{p}/funcional.md", s.functionalMD)
+	for _, kind := range []string{"analisis", "funcional"} {
+		for _, format := range []string{"md", "docx", "html"} {
+			mux.HandleFunc("GET /api/programas/{p}/"+kind+"."+format, s.document(kind, format))
+		}
+	}
+	mux.HandleFunc("GET /api/programas/{p}/usos", s.usages)
+	mux.HandleFunc("POST /api/programas/{p}/hallazgos/{clave}/descarte", s.dismiss)
+	mux.HandleFunc("DELETE /api/programas/{p}/hallazgos/{clave}/descarte", s.dismiss)
+	mux.HandleFunc("POST /api/biblioteca", s.importLibrary)
+	mux.HandleFunc("GET /api/sistema", s.system)
+	mux.HandleFunc("GET /api/sistema/buscar", s.search)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/reporte.md", s.reportMD)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/paquete.zip", s.reportZip)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { fail(w, http.StatusNotFound, "ruta inexistente") })
@@ -66,48 +75,11 @@ func (s *Server) config(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-type programSummary struct {
-	Name     string      `json:"programa"`
-	Kind     string      `json:"tipo"`
-	Cases    int         `json:"casos"`
-	Pending  int         `json:"pendientes"`
-	Baseline int         `json:"con_linea_base"`
-	LastRun  *engine.Run `json:"ultima_corrida,omitempty"`
-	Warnings int         `json:"advertencias"`
-	Coverage int         `json:"cobertura"`
-	// Measured: porcentaje de reglas ejecutadas en la última corrida que midió cobertura (-1 = nunca se midió)
-	Measured int `json:"cobertura_medida"`
-}
-
 func (s *Server) programs(w http.ResponseWriter, _ *http.Request) {
-	names, err := s.Engine.Store.Programs()
+	out, err := s.Engine.Summaries()
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err.Error())
 		return
-	}
-	out := []programSummary{}
-	for _, n := range names {
-		p, err := s.Engine.Load(n)
-		if err != nil {
-			continue
-		}
-		sum := programSummary{Name: n, Kind: p.Analysis.Kind, Cases: len(p.Cases), Warnings: len(p.Analysis.Warnings), Coverage: casegen.Measure(p.Analysis, p.Cases, nil).Percent}
-		for _, c := range p.Cases {
-			if c.Pending != "" {
-				sum.Pending++
-			}
-		}
-		if b, err := s.Engine.Baseline(n); err == nil {
-			sum.Baseline = len(b)
-		}
-		sum.Measured = -1
-		if runs, _ := s.Engine.Runs(n); len(runs) > 0 {
-			sum.LastRun = &runs[0]
-			if m, _ := lastMeasured(runs); m != nil {
-				sum.Measured = m.Percent
-			}
-		}
-		out = append(out, sum)
 	}
 	reply(w, out)
 }
@@ -159,23 +131,13 @@ type programDetail struct {
 	MeasuredRun string                   `json:"cobertura_medida_corrida,omitempty"`
 }
 
-// lastMeasured devuelve la cobertura medida de la corrida más nueva que la midió.
-func lastMeasured(runs []engine.Run) (*engine.MeasuredCoverage, string) {
-	for _, r := range runs {
-		if r.Coverage != nil && r.Coverage.Cases > 0 {
-			return r.Coverage, r.ID
-		}
-	}
-	return nil, ""
-}
-
 func (s *Server) programDetail(p *engine.Program) programDetail {
 	d := programDetail{Program: p}
 	d.Coverage = casegen.Measure(p.Analysis, p.Cases, nil)
 	d.Impact, _ = s.Engine.Impact(p.Name)
 	d.Runs, _ = s.Engine.Runs(p.Name)
 	d.Baseline, _ = s.Engine.Baseline(p.Name)
-	d.Measured, d.MeasuredRun = lastMeasured(d.Runs)
+	d.Measured, d.MeasuredRun = engine.LastMeasured(d.Runs)
 	if p.Analysis.Kind == "subprograma" {
 		d.Driver = casegen.Driver(p.Analysis)
 	}
@@ -341,42 +303,6 @@ func (s *Server) plan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reply(w, map[string]any{"en_host": s.Engine.IsHost(), "entorno": s.Engine.Runner.Name(), "casos": prep})
-}
-
-// analysisMD devuelve el análisis completo del programa (qué hace, relaciones, revisión del
-// código), sin corridas.
-func (s *Server) analysisMD(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.load(w, r)
-	if !ok {
-		return
-	}
-	var b bytes.Buffer
-	if err := report.AnalysisMarkdown(&b, p.Analysis, s.Engine.Now()); err != nil {
-		slog.Error("analisis", "err", err)
-		fail(w, http.StatusInternalServerError, "no se pudo generar el análisis")
-		return
-	}
-	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+p.Name+`-analisis.md"`)
-	_, _ = w.Write(b.Bytes())
-}
-
-// functionalMD devuelve el documento funcional del programa: objetivo, entradas y salidas, reglas de
-// negocio, casos de uso, escenarios de aceptación, mensajes y una plantilla para pedir un cambio.
-func (s *Server) functionalMD(w http.ResponseWriter, r *http.Request) {
-	p, ok := s.load(w, r)
-	if !ok {
-		return
-	}
-	var b bytes.Buffer
-	if err := report.FunctionalMarkdown(&b, p, s.Engine.Now()); err != nil {
-		slog.Error("funcional", "err", err)
-		fail(w, http.StatusInternalServerError, "no se pudo generar el documento funcional")
-		return
-	}
-	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+p.Name+`-funcional.md"`)
-	_, _ = w.Write(b.Bytes())
 }
 
 func (s *Server) reportMD(w http.ResponseWriter, r *http.Request) {

@@ -121,8 +121,8 @@ ul.plain li { margin: 0.2rem 0; }
 .stack { display: flex; flex-direction: column; gap: 0.25rem; }
 
 /* ---------- controles ---------- */
-button, a.button { font: inherit; font-size: 0.88rem; font-weight: 600; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 0.5rem 0.9rem; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 0.45rem; transition: background 0.12s, border-color 0.12s; }
-button:hover, a.button:hover { background: var(--hover); text-decoration: none; }
+button, a.button, summary.button { font: inherit; font-size: 0.88rem; font-weight: 600; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 0.5rem 0.9rem; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 0.45rem; transition: background 0.12s, border-color 0.12s; }
+button:hover, a.button:hover, summary.button:hover { background: var(--hover); text-decoration: none; }
 button.primary, a.button.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
 button.primary:hover, a.button.primary:hover { background: var(--primary-hover); }
 button.danger { color: var(--critical); }
@@ -381,3 +381,53 @@ fieldset > button { margin-top: 0.5rem; }
 .tag.sev-baja { background: var(--primary-soft); color: var(--primary); border-color: transparent; }
 .tag.sev-info { background: var(--surface-2); color: var(--muted); }
 .tabs a .count.alert { background: var(--critical-bg); color: var(--critical); border-color: transparent; }
+
+/* menú de descarga (Word / PDF / Markdown) */
+.dl-menu { position: relative; display: inline-block; }
+.dl-menu > summary { list-style: none; }
+.dl-menu > summary::-webkit-details-marker { display: none; }
+.dl-menu .caret { font-size: 0.7rem; color: var(--muted); }
+.dl-menu.small > summary { padding: 0.35rem 0.65rem; font-size: 0.82rem; }
+.dl-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 10; min-width: 250px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: var(--shadow-lg); padding: 0.3rem; display: flex; flex-direction: column; }
+.dl-pop a { display: flex; flex-direction: column; padding: 0.5rem 0.7rem; border-radius: 6px; color: var(--text); text-align: left; }
+.dl-pop a:hover { background: var(--hover); text-decoration: none; }
+.dl-pop a span { font-size: 0.76rem; color: var(--muted); font-weight: 400; }
+
+/* navegación superior */
+.nav { display: flex; gap: 0.2rem; margin-left: 1rem; }
+.nav a { color: var(--muted); font-weight: 550; padding: 0.35rem 0.75rem; border-radius: 8px; display: inline-flex; gap: 0.4rem; align-items: center; }
+.nav a:hover { background: var(--hover); color: var(--text); text-decoration: none; }
+.nav a.active { background: var(--primary-soft); color: var(--primary); }
+
+/* carga de biblioteca */
+.progress { height: 8px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+.progress > span { display: block; height: 100%; background: var(--primary); transition: width 0.2s; }
+.lib-result { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin-top: 0.75rem; }
+.lib-result div { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.5rem 0.7rem; }
+.lib-result b { display: block; font-size: 1.25rem; }
+.lib-result span { font-size: 0.76rem; color: var(--muted); }
+
+/* sistema */
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.75rem; margin-bottom: 1.25rem; }
+.kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 0.9rem 1.1rem; box-shadow: var(--shadow); }
+.kpi b { display: block; font-size: 1.7rem; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.kpi span { color: var(--muted); font-size: 0.84rem; }
+.names { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.names a, .names span { font-family: "Cascadia Mono", ui-monospace, Consolas, monospace; font-size: 0.78rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 0.05rem 0.4rem; color: var(--text); }
+.names a:hover { border-color: var(--primary); text-decoration: none; }
+.hits { display: flex; flex-direction: column; gap: 0.35rem; }
+.hit { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 0.75rem; align-items: baseline; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+
+/* hallazgos descartados */
+.finding.dismissed { opacity: 0.7; }
+.finding.dismissed .finding-msg { text-decoration: line-through; text-decoration-color: var(--faint); }
+.finding-actions { margin-top: 0.4rem; display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+
+/* casos agrupados por regla */
+.rule-group { border: 1px solid var(--border); border-radius: var(--radius-sm); margin-bottom: 0.6rem; background: var(--surface); overflow: hidden; }
+.rule-group > summary { cursor: pointer; padding: 0.6rem 0.9rem; display: flex; gap: 0.6rem; align-items: baseline; list-style: none; }
+.rule-group > summary::-webkit-details-marker { display: none; }
+.rule-group > summary:hover { background: var(--hover); }
+.rule-group[open] > summary { border-bottom: 1px solid var(--border); }
+.rule-group .rule-text { color: var(--muted); font-size: 0.86rem; flex: 1; min-width: 0; }
+.rule-group .table-wrap { margin: 0; }

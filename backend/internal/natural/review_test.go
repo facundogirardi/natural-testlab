@@ -280,3 +280,11 @@ END
 		t.Errorf("ANY VALUE: %+v", r)
 	}
 }
+
+func TestComentarioSinEncabezadoDeExportacion(t *testing.T) {
+	src := "* >Natural Source Header 000000\n* :Mode S\n* :CP\n* :LineIncrement 10\n* <Natural Source Header\n* LISTADO DE MOVIMIENTOS DEL DIA\nDEFINE DATA LOCAL\n1 #A (A1)\nEND-DEFINE\nEND\n"
+	got := headerComment(src)
+	if len(got) != 1 || got[0] != "LISTADO DE MOVIMIENTOS DEL DIA" {
+		t.Fatalf("comentario: %q", got)
+	}
+}

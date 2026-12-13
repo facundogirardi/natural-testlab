@@ -5,6 +5,7 @@ import { Icon } from "./components/UI";
 import Programs from "./pages/Programs";
 import ProgramPage from "./pages/Program";
 import RunPage from "./pages/Run";
+import SystemPage from "./pages/System";
 
 function useHash() {
   const [hash, setHash] = useState(location.hash || "#/");
@@ -28,7 +29,9 @@ export default function App() {
   let page;
   if (parts[0] === "p" && parts[1] && parts[2] === "corrida" && parts[3]) page = <RunPage prog={parts[1]} runId={parts[3]} config={config} />;
   else if (parts[0] === "p" && parts[1]) page = <ProgramPage prog={parts[1]} tab={parts[2] ?? ""} config={config} />;
+  else if (parts[0] === "sistema") page = <SystemPage />;
   else page = <Programs />;
+  const section = parts[0] === "sistema" ? "sistema" : "programas";
 
   return (
     <>
@@ -41,6 +44,10 @@ export default function App() {
               <span className="brand-sub">Pruebas de programas Natural / Adabas</span>
             </span>
           </a>
+          <nav className="nav" aria-label="Secciones">
+            <a className={section === "programas" ? "active" : ""} href="#/"><Icon name="file" size={15} /> Programas</a>
+            <a className={section === "sistema" ? "active" : ""} href="#/sistema"><Icon name="grid" size={15} /> Sistema</a>
+          </nav>
           {config && (
             <span className={`env ${config.en_host ? "host" : ""}`} title={`Datos en ${config.raiz}`}>
               <span className="dot" />

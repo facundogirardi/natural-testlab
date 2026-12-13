@@ -18,7 +18,7 @@ const (
 
 // AnalyzerVersion cambia cuando el análisis mejora de forma que los programas
 // ya importados deben reanalizarse (p. ej. formatos que antes no se entendían).
-const AnalyzerVersion = 9 // 8: revisión del código (Review); 9: comentario de cada campo
+const AnalyzerVersion = 12 // 8: revisión del código (Review); 9: comentario de cada campo; 10: DDM y clave de hallazgos; 11: sin el encabezado de exportación en el comentario; 12: pantallas repetidas en el resumen
 
 // Analysis es el resultado del análisis de un programa.
 type Analysis struct {
@@ -43,6 +43,9 @@ type Analysis struct {
 	// Review es la revisión del código: qué hace, relaciones y hallazgos (variables sin uso,
 	// validaciones cruzadas, incongruencias, código inalcanzable...).
 	Review *Review `json:"revision,omitempty"`
+	// DDMs: por cada archivo Adabas que usa (si se cargó su DDM), número de archivo y campos usados.
+	DDMs    map[string]*DDM `json:"ddms,omitempty"`
+	ddmFull map[string]*DDM // los DDM completos, mientras se analiza
 }
 
 // WorkFile es un READ/WRITE WORK FILE con los campos elementales del registro.
@@ -408,6 +411,7 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 	}
 	parseDefineData(dd, load, a.Data, 0)
 	a.Data.padRedefines()
+	a.loadDDMs()
 	for _, m := range a.Data.Missing {
 		a.Warnings = append(a.Warnings, fmt.Sprintf("No se cargó la data area %s: sus campos no se conocen. Subila junto al programa.", m))
 	}
@@ -567,6 +571,7 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 	}
 	ensureSlices(a)
 	a.Review = a.review(src, sts)
+	a.condenseDDMs()
 	return a
 }
 

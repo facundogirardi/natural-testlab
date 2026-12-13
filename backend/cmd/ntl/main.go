@@ -2,6 +2,8 @@
 //
 //	ntl analizar FUENTE [-I carpeta] [-json] [-o analisis.md]  analiza un programa: qué hace, revisión del código y casos
 //	ntl importar FUENTE [DATA-AREAS...]        lo carga en la raíz de trabajo con sus casos
+//	ntl biblioteca CARPETA                     carga una biblioteca entera (programas, areas, DDMs, JCL)
+//	ntl funcional PROGRAMA [-o archivo]        documento funcional en Markdown, Word o HTML
 //	ntl probar PROGRAMA [-casos ...] [-adabas simulado|real]  ejecuta y compara con la línea base
 //	ntl aprobar PROGRAMA CORRIDA -por NOMBRE   fija las salidas de la corrida como línea base
 //	ntl reporte PROGRAMA CORRIDA [-o archivo]  genera el reporte Markdown (o el .zip con entradas y salidas)
@@ -13,6 +15,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,12 +26,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
 
 	"natural-testlab/internal/api"
 	"natural-testlab/internal/casegen"
+	"natural-testlab/internal/doc"
 	"natural-testlab/internal/engine"
 	"natural-testlab/internal/natural"
 	"natural-testlab/internal/report"
@@ -37,16 +42,19 @@ import (
 const usage = `ntl - pruebas de programas Natural/Adabas
 
 Uso:
-  ntl analizar FUENTE [-I carpeta] [-json] [-o analisis.md]
+  ntl analizar FUENTE [-I carpeta] [-json] [-o analisis.md|.docx|.html]
                                               analiza: qué hace, relaciones, revisión del código
                                               (variables sin uso, validaciones cruzadas...) y casos
   ntl importar FUENTE [DATA-AREAS...]         carga el programa y genera sus casos
+  ntl biblioteca CARPETA                      carga todos los fuentes de la carpeta (programas, areas,
+                                              mapas, DDMs y JCL) y arma el índice del sistema
   ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]
                                               ejecuta los casos y compara con la línea base
   ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-casos C01,C02]
                                               fija las salidas de la corrida como línea base
   ntl reporte PROGRAMA CORRIDA [-o archivo.md|archivo.zip]
-  ntl funcional PROGRAMA [-o archivo.md]     documento funcional: objetivo, reglas de negocio, casos de uso,
+  ntl funcional PROGRAMA [-o archivo.md|.docx|.html]
+                                              documento funcional: objetivo, reglas de negocio, casos de uso,
                                               escenarios de aceptación y plantilla para pedir un cambio
   ntl preparar PROGRAMA -o CARPETA [-casos C01,C02] [-hlq HLQ]
                                               arma entradas EBCDIC y JCL para el host, sin enviar nada
@@ -104,6 +112,8 @@ func run(args []string) (int, error) {
 		return reporte(e, rest)
 	case "funcional":
 		return funcional(e, rest)
+	case "biblioteca":
+		return biblioteca(e, rest)
 	case "preparar":
 		return preparar(e, rest)
 	case "precondiciones":
@@ -167,12 +177,11 @@ func analizar(args []string) (int, error) {
 		return 0, enc.Encode(map[string]any{"analisis": a, "casos": cases})
 	}
 	if *out != "" {
-		f, err := os.Create(*out)
-		if err != nil {
+		var md bytes.Buffer
+		if err := report.AnalysisMarkdown(&md, a, time.Now()); err != nil {
 			return 2, err
 		}
-		defer f.Close()
-		if err := report.AnalysisMarkdown(f, a, time.Now()); err != nil {
+		if err := writeDoc(*out, md.String(), time.Now()); err != nil {
 			return 2, err
 		}
 		fmt.Println("Análisis:", *out)
@@ -444,30 +453,127 @@ func reporte(e *engine.Engine, args []string) (int, error) {
 // salidas, reglas de negocio, casos de uso, escenarios de aceptación y plantilla de pedido de cambio.
 func funcional(e *engine.Engine, args []string) (int, error) {
 	fs := flag.NewFlagSet("funcional", flag.ContinueOnError)
-	out := fs.String("o", "", "archivo de salida (.md); por defecto, la pantalla")
+	out := fs.String("o", "", "archivo de salida (.md, .docx o .html); por defecto, la pantalla")
 	pos, err := parse(fs, args)
 	if err != nil || len(pos) != 1 {
-		return 2, errors.New("uso: ntl funcional PROGRAMA [-o archivo.md]")
+		return 2, errors.New("uso: ntl funcional PROGRAMA [-o archivo.md|.docx|.html]")
 	}
 	p, err := e.Load(strings.ToUpper(pos[0]))
 	if err != nil {
 		return 2, err
 	}
-	w := os.Stdout
-	if *out != "" {
-		f, err := os.Create(*out)
+	u, _ := e.Usages(p.Name)
+	var md bytes.Buffer
+	if err := report.FunctionalMarkdown(&md, p, u, e.Now()); err != nil {
+		return 2, err
+	}
+	if *out == "" {
+		_, err := os.Stdout.Write(md.Bytes())
+		return 0, err
+	}
+	if err := writeDoc(*out, md.String(), e.Now()); err != nil {
+		return 2, err
+	}
+	fmt.Println("Documento funcional:", *out)
+	return 0, nil
+}
+
+// writeDoc escribe un documento Markdown en el formato que indica la extensión del archivo:
+// .docx (Word), .html (imprimible, para guardar como PDF) o Markdown para cualquier otra.
+func writeDoc(path, md string, now time.Time) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".docx":
+		err = doc.DOCX(f, md, now)
+	case ".html", ".htm":
+		err = doc.HTML(f, md)
+	default:
+		_, err = f.WriteString(md)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// biblioteca carga en la raíz de trabajo todos los fuentes de una carpeta (y sus subcarpetas):
+// programas, subprogramas, mapas, data areas, DDMs y JCL. Arma el índice del sistema para el
+// análisis de impacto y la búsqueda de "quién usa qué".
+func biblioteca(e *engine.Engine, args []string) (int, error) {
+	if len(args) != 1 {
+		return 2, errors.New("uso: ntl biblioteca CARPETA")
+	}
+	files := map[string][]byte{}
+	total := 0
+	res := engine.LibraryResult{Errors: map[string]string{}}
+	flush := func() error {
+		if len(files) == 0 {
+			return nil
+		}
+		r, err := e.ImportLibrary(files)
+		if err != nil {
+			return err
+		}
+		res.Programs = append(res.Programs, r.Programs...)
+		res.Objects += r.Objects
+		res.JCL += r.JCL
+		for k, v := range r.Errors {
+			res.Errors[k] = v
+		}
+		res.Duplicates = append(res.Duplicates, r.Duplicates...)
+		res.Ignored += r.Ignored
+		files = map[string][]byte{}
+		total = 0
+		return nil
+	}
+	// Primero los objetos de biblioteca (data areas, mapas, DDMs, JCL) y después los programas,
+	// para que al analizar cada programa ya estén disponibles sus areas y DDMs.
+	for _, programs := range []bool{false, true} {
+		err := filepath.WalkDir(args[0], func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			if engine.IsProgramFile(d.Name()) != programs {
+				return nil
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			files[path] = b
+			total += len(b)
+			if len(files) >= 200 || total >= 32<<20 {
+				fmt.Fprintf(os.Stderr, "  ...%d programas cargados\r", len(res.Programs))
+				return flush()
+			}
+			return nil
+		})
 		if err != nil {
 			return 2, err
 		}
-		defer f.Close()
-		w = f
+		if err := flush(); err != nil {
+			return 2, err
+		}
 	}
-	if err := report.FunctionalMarkdown(w, p, e.Now()); err != nil {
-		return 2, err
+	fmt.Fprint(os.Stderr, "\r                                        \r")
+	fmt.Printf("Programas: %d · objetos de biblioteca: %d · JCL: %d · repetidos: %d · ignorados: %d\n",
+		len(res.Programs), res.Objects, res.JCL, len(res.Duplicates), res.Ignored)
+	names := make([]string, 0, len(res.Errors))
+	for k := range res.Errors {
+		names = append(names, k)
 	}
-	if *out != "" {
-		fmt.Println("Documento funcional:", *out)
+	sort.Strings(names)
+	for i, k := range names {
+		if i == 20 {
+			fmt.Printf("  ... y %d errores más\n", len(names)-20)
+			break
+		}
+		fmt.Printf("  %s: %s\n", k, res.Errors[k])
 	}
+	fmt.Println("Mirá el sistema en la web: ntl servir → Sistema")
 	return 0, nil
 }
 

@@ -106,11 +106,12 @@ func reviewSections(b *strings.Builder, a *natural.Analysis, level int) {
 		fmt.Fprintf(b, " · %d variables revisadas", r.Variables)
 	}
 	b.WriteString(".\n\n")
-	if len(r.Findings) == 0 {
+	active, dismissed := activeFindings(r)
+	if len(active) == 0 {
 		b.WriteString("_No se encontraron variables sin uso, validaciones cruzadas, incongruencias ni código inalcanzable._\n\n")
 	} else {
 		var main, info []natural.Finding
-		for _, f := range r.Findings {
+		for _, f := range active {
 			if f.Severity == natural.SevInfo {
 				info = append(info, f)
 			} else {
@@ -125,7 +126,7 @@ func reviewSections(b *strings.Builder, a *natural.Analysis, level int) {
 		}
 		cats := map[string]int{}
 		var order []string
-		for _, f := range r.Findings {
+		for _, f := range active {
 			if cats[f.Category] == 0 {
 				order = append(order, f.Category)
 			}
@@ -137,6 +138,13 @@ func reviewSections(b *strings.Builder, a *natural.Analysis, level int) {
 			parts = append(parts, fmt.Sprintf("%s: %d", c, cats[c]))
 		}
 		fmt.Fprintf(b, "_Por categoría: %s._\n\n", strings.Join(parts, " · "))
+	}
+	if len(dismissed) > 0 {
+		fmt.Fprintf(b, "<details><summary>%d hallazgo(s) descartados (no son un problema)</summary>\n\n| Hallazgo | Descartado por | Motivo |\n|---|---|---|\n", len(dismissed))
+		for _, f := range dismissed {
+			fmt.Fprintf(b, "| %s: %s | %s (%s) | %s |\n", f.Category, cell(f.Message), f.Dismissed.By, f.Dismissed.At.Format("02/01/2006"), cell(f.Dismissed.Reason))
+		}
+		b.WriteString("\n</details>\n\n")
 	}
 
 	var weak []natural.FieldCheck
@@ -182,6 +190,18 @@ func reviewSections(b *strings.Builder, a *natural.Analysis, level int) {
 		fmt.Fprintf(b, "| `%s` | %s | %s | %s | %s | %s | %s |\n", f.Field, f.Format, cell(f.Origin), val, shape, cell(strings.Join(use, ", ")), cell(risk))
 	}
 	b.WriteString("\n")
+}
+
+// activeFindings separa los hallazgos vigentes de los que alguien descartó.
+func activeFindings(r *natural.Review) (active, dismissed []natural.Finding) {
+	for _, f := range r.Findings {
+		if f.Dismissed != nil {
+			dismissed = append(dismissed, f)
+		} else {
+			active = append(active, f)
+		}
+	}
+	return active, dismissed
 }
 
 func findingsTable(b *strings.Builder, fs []natural.Finding) {
