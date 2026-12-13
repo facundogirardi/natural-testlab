@@ -251,7 +251,7 @@ En la web, la pestaña **Análisis** muestra la tabla "Campos de entrada y valid
 
 ## Análisis del programa y revisión del código
 
-Además de las pruebas, el testlab hace un **análisis completo del fuente**, sin ejecutar nada. Sale en `ntl analizar`, en la pestaña **Análisis del programa** de la web, en el reporte de cada corrida y como archivo propio (`analisis.md`). Tiene cuatro partes:
+Además de las pruebas, el testlab hace un **análisis completo del fuente**, sin ejecutar nada. Sale en `ntl analizar`, en las pestañas **Resumen**, **Revisión del código** y **Reglas y validaciones** de la web, en el reporte de cada corrida y como archivo propio (`analisis.md`). Tiene cuatro partes:
 
 **1. Qué hace el programa.** Un párrafo armado a partir del fuente (y del comentario de cabecera, si tiene): qué tipo de programa es, qué recibe, qué archivos Adabas usa y cómo (lee, busca, actualiza, da de alta, borra), cuántas decisiones toma y qué provocan, qué produce, a qué llama y cuándo corta con `TERMINATE`. Para el ejemplo:
 
@@ -285,7 +285,7 @@ ntl analizar ../ejemplos/fuentes/CTAS0020.NSP                      # por pantall
 ntl analizar ../ejemplos/fuentes/CTAS0020.NSP -o CTAS0020-analisis.md
 ```
 
-En la web, el botón **Análisis .md** de la pestaña descarga lo mismo (`GET /api/programas/{programa}/analisis.md`). Es un análisis estático: no reemplaza la revisión de quien conoce el programa, pero señala dónde mirar. Para ver cuántos hallazgos de cada tipo salen sobre todos los fuentes del equipo, usá `ntl calibrar`.
+En la web, el botón **Exportar análisis .md** (arriba a la derecha en la página del programa, apenas lo cargás) y el botón **.md** de cada fila de la lista de programas descargan lo mismo (`GET /api/programas/{programa}/analisis.md`). Es un análisis estático: no reemplaza la revisión de quien conoce el programa, pero señala dónde mirar. Para ver cuántos hallazgos de cada tipo salen sobre todos los fuentes del equipo, usá `ntl calibrar`.
 
 ## Cobertura
 

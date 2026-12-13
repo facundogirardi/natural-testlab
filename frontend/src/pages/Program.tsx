@@ -84,6 +84,9 @@ export default function ProgramPage({ prog, tab: tabParam, config }: { prog: str
           </p>
         </div>
         <div className="actions">
+          <a className="button" href={`${progUrl(prog)}/analisis.md`} download={`${p.programa}-analisis.md`} title="Qué hace, relaciones, revisión del código, campos sin validar y reglas, en Markdown">
+            <Icon name="download" size={14} /> Exportar análisis .md
+          </a>
           {writes && (
             <label className="check" style={{ margin: 0 }} title="Por defecto la prueba simula las grabaciones: no toca la base.">
               <Icon name="db" size={15} /> Adabas
@@ -203,11 +206,7 @@ function OverviewView({ prog, a, r }: { prog: string; a: Analysis; r: Review }) 
   const serious = (r.por_severidad.alta ?? 0) + (r.por_severidad.media ?? 0);
   return (
     <>
-      <Section title="Qué hace el programa" icon="bulb" actions={
-        <a className="button" href={`${progUrl(prog)}/analisis.md`} title="Qué hace, relaciones, revisión del código, campos sin validar y reglas, en Markdown">
-          <Icon name="download" size={14} /> Descargar análisis .md
-        </a>
-      }>
+      <Section title="Qué hace el programa" icon="bulb">
         <div className="card">
           <div className="overview">
             <div>

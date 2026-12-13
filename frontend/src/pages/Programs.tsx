@@ -78,6 +78,7 @@ export default function Programs() {
                     <th className="num">Casos</th>
                     <th title="Medida: reglas que el programa ejecutó de verdad en la última corrida que midió. Estimada: reglas con caso listo según el fuente.">Cobertura</th>
                     <th>Última corrida</th>
+                    <th><span className="sr-only">Análisis</span></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -123,6 +124,12 @@ export default function Programs() {
                               <span className="xsmall muted">{fmtDate(r.inicio)}{r.aprobaciones?.some((a) => a.decision === "aprobado") ? " · línea base fijada" : ""}</span>
                             </span>
                           ) : <span className="faint small">sin corridas</span>}
+                        </td>
+                        <td className="nowrap">
+                          <a className="button" href={`/api/programas/${encodeURIComponent(p.programa)}/analisis.md`} download={`${p.programa}-analisis.md`}
+                            onClick={(e) => e.stopPropagation()} title={`Exportar el análisis de ${p.programa} en Markdown`}>
+                            <Icon name="download" size={14} /> .md
+                          </a>
                         </td>
                       </tr>
                     );
