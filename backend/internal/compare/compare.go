@@ -4,7 +4,9 @@ package compare
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -236,6 +238,7 @@ type Expectations struct {
 	Texts      []string
 	NotTexts   []string
 	MinRecords map[int]int
+	Records    map[int]int // cantidad exacta
 }
 
 // Verify aplica las verificaciones a las salidas.
@@ -264,15 +267,22 @@ func Verify(e Expectations, rc int, abend string, outs []Output) []Check {
 		}
 		checks = append(checks, c)
 	}
-	for n, min := range e.MinRecords {
+	count := func(n int) int {
 		dd := fmt.Sprintf("CMWKF%02d", n)
-		got := 0
 		for _, o := range outs {
 			if o.DD == dd {
-				got = o.Records()
+				return o.Records()
 			}
 		}
+		return 0
+	}
+	for _, n := range slices.Sorted(maps.Keys(e.MinRecords)) {
+		min, got := e.MinRecords[n], count(n)
 		checks = append(checks, Check{What: fmt.Sprintf("El work file %d tiene al menos %d registro(s)", n, min), OK: got >= min, Detail: fmt.Sprintf("tiene %d", got)})
+	}
+	for _, n := range slices.Sorted(maps.Keys(e.Records)) {
+		want, got := e.Records[n], count(n)
+		checks = append(checks, Check{What: fmt.Sprintf("El work file %d tiene %d registro(s)", n, want), OK: got == want, Detail: fmt.Sprintf("tiene %d", got)})
 	}
 	return checks
 }

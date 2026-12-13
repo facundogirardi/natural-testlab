@@ -228,7 +228,7 @@ func (s stmt) kw(i int) string {
 	return ""
 }
 
-var labelRe = regexp.MustCompile(`^[A-Z0-9#]+\.$`)
+var labelRe = regexp.MustCompile(`^[\p{Lu}0-9#Ñ]+\.$`)
 
 // statements une las líneas en sentencias lógicas.
 func statements(lines []srcLine) []stmt {
@@ -399,11 +399,15 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 				}
 			}
 		case k == "VALUE" && decideField != "":
-			vals := literals(s.Toks[1:])
+			vals, refs := valueOperands(s.Toks[1:], a.Data)
 			decideValues = append(decideValues, vals...)
 			var comps []Comparison
 			for _, v := range vals {
 				comps = append(comps, Comparison{Field: decideField, Op: "=", Value: v})
+			}
+			for _, ref := range refs { // VALUE #TABLA(1): se compara contra una variable del programa
+				comps = append(comps, Comparison{Field: decideField, Op: "=", ValueField: ref})
+				vals = append(vals, ref)
 			}
 			newRule(Rule{Line: s.Line, Kind: "VALUE", Text: "DECIDE ON " + decideField + " VALUE " + strings.Join(vals, ", "),
 				Comparisons: comps, Logic: "OR", Effects: blockEffects(sts, i, subEffects), DecideField: decideField})
@@ -508,7 +512,7 @@ func (a *Analysis) workFile(s stmt, from int) WorkFile {
 			}
 			continue
 		}
-		for _, e := range f.Elementary() {
+		for _, e := range a.Data.Layout(f) {
 			wf.Fields = append(wf.Fields, e.Name)
 			wf.Bytes += e.Bytes() * max(1, e.Occurs)
 			if e.Dynamic {
@@ -620,6 +624,9 @@ func (a *Analysis) classify(ext string) {
 	switch {
 	case ext == ".NSN":
 		a.Kind, a.KindReason = KindSubprogram, "subprograma (.NSN): se prueba con sus parámetros"
+	case len(a.Screens) > 0 && len(a.WorkFilesIn) > 0 && !a.hasMap():
+		a.Kind = KindBatch
+		a.KindReason = fmt.Sprintf("lee %d work file(s); el INPUT sin mapa recibe parámetros (en batch vienen por CMOBJIN)", len(a.WorkFilesIn))
 	case len(a.Screens) > 0:
 		a.Kind, a.KindReason = KindOnline, fmt.Sprintf("tiene %d INPUT: se prueba alimentando las pantallas", len(a.Screens))
 	case len(a.Parameters) > 0 && len(a.WorkFilesIn) == 0:
@@ -954,4 +961,37 @@ func sortReports(r []Report) {
 			r[j], r[j-1] = r[j-1], r[j]
 		}
 	}
+}
+
+// valueOperands separa los operandos de un VALUE en literales y referencias a campos
+// (con su subíndice: #V-PERIODO(1)). Los números dentro de un subíndice no son valores.
+func valueOperands(toks []string, d *DataDef) (lits, refs []string) {
+	for i := 0; i < len(toks); i++ {
+		t := toks[i]
+		switch {
+		case strings.HasPrefix(t, "'") || strings.HasPrefix(t, `"`) || isNumber(t):
+			lits = append(lits, t)
+		case isFieldToken(t, d):
+			ref := t
+			if i+1 < len(toks) && toks[i+1] == "(" {
+				j := i + 1
+				for j < len(toks) && toks[j] != ")" {
+					j++
+				}
+				ref += "(" + strings.Join(toks[i+2:min(j, len(toks))], "") + ")"
+				i = j
+			}
+			refs = append(refs, ref)
+		}
+	}
+	return lits, refs
+}
+
+func (a *Analysis) hasMap() bool {
+	for _, s := range a.Screens {
+		if s.Map != "" {
+			return true
+		}
+	}
+	return false
 }

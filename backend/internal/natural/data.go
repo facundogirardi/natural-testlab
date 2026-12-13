@@ -97,6 +97,7 @@ func (f *Field) Elementary() []*Field {
 type DataDef struct {
 	Roots    []*Field          `json:"campos"`
 	byName   map[string]*Field // nombre en mayúsculas, sin calificar
+	redef    map[string]*Field // campo redefinido → su (primer) REDEFINE
 	Missing  []string          `json:"data_areas_faltantes,omitempty"`
 	Warnings []string          `json:"advertencias,omitempty"`
 }
@@ -118,15 +119,18 @@ type AreaLoader func(name string) string
 
 var (
 	formatRe = regexp.MustCompile(`^\(\s*([ANPIBDTLFC])\s*(\d*)(?:[.,](\d+))?\s*(?:/\s*([^)]*))?\)$`)
-	fieldRe  = regexp.MustCompile(`^(\d{1,2})\s+([#A-Z0-9@$&_\-]+)\s*(.*)$`)
+	fieldRe  = regexp.MustCompile(`^(\d{1,2})\s+([#\p{Lu}0-9@$&_\-]+)\s*(.*)$`)
 	viewRe   = regexp.MustCompile(`^VIEW\s+(?:OF\s+)?([A-Z0-9\-_]+)`)
-	usingRe  = regexp.MustCompile(`^(LOCAL|PARAMETER|GLOBAL)\s+USING\s+([A-Z0-9#@$\-_]+)`)
+	usingRe  = regexp.MustCompile(`^(LOCAL|PARAMETER|GLOBAL)\s+USING\s+([\p{Lu}0-9#@$\-_]+)`)
 )
 
 // parseDefineData lee las líneas del DEFINE DATA (sin comentarios, en mayúsculas) y resuelve las data areas.
 func parseDefineData(lines []srcLine, load AreaLoader, d *DataDef, depth int) {
 	if d.byName == nil {
 		d.byName = map[string]*Field{}
+	}
+	if d.redef == nil {
+		d.redef = map[string]*Field{}
 	}
 	section := "LOCAL"
 	var stack []*Field
@@ -169,6 +173,12 @@ func parseDefineData(lines []srcLine, load AreaLoader, d *DataDef, depth int) {
 		f := &Field{Level: level, Name: m[2], Section: section, Source: source}
 		rest := strings.TrimSpace(m[3])
 		switch {
+		case m[2] == "REDEFINE": // forma estándar: 1 REDEFINE #CAMPO
+			f.Redefine = true
+			f.Name = rest
+			if i := strings.IndexAny(f.Name, " ("); i > 0 {
+				f.Name = f.Name[:i]
+			}
 		case strings.HasPrefix(rest, "REDEFINE"):
 			f.Redefine = true
 			f.Name = strings.TrimSpace(strings.TrimPrefix(rest, "REDEFINE"))
@@ -222,10 +232,15 @@ func parseDefineData(lines []srcLine, load AreaLoader, d *DataDef, depth int) {
 				f.View = lastView
 			}
 		}
-		if f.Redefine {
-			continue // el REDEFINE no se indexa ni se apila: sus hijos tampoco interesan para las pruebas
-		}
+		// El REDEFINE se apila (sus hijos cuelgan de él) pero no se indexa con el nombre del campo
+		// redefinido: Lookup sigue devolviendo el original y RedefineOf la redefinición.
 		stack = append(stack, f)
+		if f.Redefine {
+			if _, dup := d.redef[f.Name]; !dup {
+				d.redef[f.Name] = f
+			}
+			continue
+		}
 		if _, dup := d.byName[f.Name]; !dup {
 			d.byName[f.Name] = f
 		}
@@ -274,11 +289,15 @@ func (d *DataDef) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	*d = DataDef(p)
-	d.byName = map[string]*Field{}
+	d.byName, d.redef = map[string]*Field{}, map[string]*Field{}
 	var walk func(fs []*Field)
 	walk = func(fs []*Field) {
 		for _, f := range fs {
 			if f.Redefine {
+				if _, dup := d.redef[f.Name]; !dup {
+					d.redef[f.Name] = f
+				}
+				walk(f.Children)
 				continue
 			}
 			if _, dup := d.byName[f.Name]; !dup {
@@ -289,4 +308,21 @@ func (d *DataDef) UnmarshalJSON(b []byte) error {
 	}
 	walk(d.Roots)
 	return nil
+}
+
+// Layout devuelve los campos elementales con los que conviene armar un registro de work file:
+// si el campo es un alfanumérico redefinido por completo (01 #REG (A79) + REDEFINE con sus
+// subcampos), se usan los subcampos, que es como lo lee el programa.
+func (d *DataDef) Layout(f *Field) []*Field {
+	if r := d.redef[f.Name]; r != nil && !f.IsGroup() {
+		sub := r.Elementary()
+		n := 0
+		for _, e := range sub {
+			n += e.Bytes() * max(1, e.Occurs)
+		}
+		if n == f.Bytes()*max(1, f.Occurs) && len(sub) > 0 {
+			return sub
+		}
+	}
+	return f.Elementary()
 }

@@ -7,7 +7,13 @@ import (
 	"natural-testlab/internal/natural"
 )
 
-func (g *gen) add(c Case) { g.cases = append(g.cases, c) }
+// add agrega el caso. En un batch que recibe parámetros por INPUT, el caso lleva esos datos.
+func (g *gen) add(c Case) {
+	if g.a.Kind == natural.KindBatch && len(g.a.Screens) > 0 && c.Screens == nil {
+		c.Screens = []map[string]string{subset(g.nominal, g.a.Screens[0].Fields)}
+	}
+	g.cases = append(g.cases, c)
+}
 
 // records arma los registros de cada work file de entrada a partir de los valores.
 func (g *gen) records(vals ...map[string]string) map[int][]map[string]string {
@@ -62,9 +68,13 @@ func (g *gen) batch() {
 	for _, r := range g.inputRules() {
 		vs := g.trigger(r)
 		if len(vs) == 0 {
+			pending := "No se encontró automáticamente un valor que cumpla la condición: completá el registro a mano."
+			if ref := valueRef(r); ref != "" {
+				pending = "El valor a comparar es " + ref + ", que el programa calcula: completá el registro con el valor que toma para los parámetros de este caso."
+			}
 			g.add(Case{Title: fmt.Sprintf("Regla %s (completar)", r.ID), Purpose: describe(r), Kind: "regla", RuleID: r.ID, Line: r.Line,
 				WorkFiles: g.records(g.nominal), Expect: g.expectFor(r),
-				Pending: "No se encontró automáticamente un valor que cumpla la condición: completá el registro a mano."})
+				Pending: pending})
 			continue
 		}
 		for _, v := range vs {
@@ -351,4 +361,14 @@ func fieldsOf(r natural.Rule) []string {
 		return []string{r.DecideField}
 	}
 	return ruleFields(r)
+}
+
+// valueRef devuelve la variable contra la que compara la regla (VALUE #TABLA(1)), si la hay.
+func valueRef(r natural.Rule) string {
+	for _, c := range r.Comparisons {
+		if c.ValueField != "" {
+			return c.ValueField
+		}
+	}
+	return ""
 }

@@ -5,6 +5,7 @@
 //	ntl probar PROGRAMA [-casos C01,C02]       ejecuta los casos y compara con la línea base
 //	ntl aprobar PROGRAMA CORRIDA -por NOMBRE   aprueba la corrida (pasa a ser la línea base)
 //	ntl reporte PROGRAMA CORRIDA [-o archivo]  genera el reporte HTML (o .zip)
+//	ntl preparar PROGRAMA -o CARPETA          arma entradas EBCDIC y JCL para el host, sin enviar nada
 //	ntl servir                                 levanta la interfaz web
 //
 // La raíz de trabajo es NTL_RAIZ (por defecto ./pruebas). Códigos de salida de "probar":
@@ -41,6 +42,8 @@ Uso:
   ntl probar PROGRAMA [-casos C01,C02]        ejecuta los casos y compara con la línea base
   ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-comentario TEXTO] [-rechazar] [-casos C01,C02]
   ntl reporte PROGRAMA CORRIDA [-o archivo.html|archivo.zip]
+  ntl preparar PROGRAMA -o CARPETA [-casos C01,C02] [-hlq HLQ]
+                                              arma entradas EBCDIC y JCL para el host, sin enviar nada
   ntl servir                                  interfaz web (http://127.0.0.1:8080)
 
 Raíz de trabajo: NTL_RAIZ (por defecto ./pruebas). La configuración está en <raíz>/ntl.json.
@@ -87,6 +90,8 @@ func run(args []string) (int, error) {
 		return aprobar(e, rest)
 	case "reporte":
 		return reporte(e, rest)
+	case "preparar":
+		return preparar(e, rest)
 	}
 	return 2, fmt.Errorf("comando desconocido %q\n\n%s", cmd, usage)
 }
@@ -342,4 +347,41 @@ func servir() (int, error) {
 	sh, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return 0, httpSrv.Shutdown(sh)
+}
+
+func preparar(e *engine.Engine, args []string) (int, error) {
+	fs := flag.NewFlagSet("preparar", flag.ContinueOnError)
+	outDir := fs.String("o", "", "carpeta de salida")
+	ids := fs.String("casos", "", "casos separados por coma (por defecto todos)")
+	hlq := fs.String("hlq", "HLQ.NTL", "calificador de los datasets si zowe.hlq no está configurado")
+	pos, err := parse(fs, args)
+	if err != nil || len(pos) != 1 || *outDir == "" {
+		return 2, errors.New("uso: ntl preparar PROGRAMA -o CARPETA [-casos C01,C02] [-hlq HLQ]")
+	}
+	var only []string
+	if *ids != "" {
+		only = strings.Split(*ids, ",")
+	}
+	prep, err := e.Prepare(pos[0], *outDir, only, *hlq)
+	if err != nil {
+		return 2, err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s · paquete para el host (NO se envió nada)\n\n", pos[0])
+	for _, p := range prep {
+		if p.Skipped != "" {
+			fmt.Fprintf(&b, "%s  omitido: %s\n\n", p.CaseID, p.Skipped)
+			continue
+		}
+		fmt.Fprintf(&b, "%s  %s\n", p.CaseID, filepath.Join(p.Dir, "entradas", "JOB.jcl"))
+		for _, f := range p.Inputs {
+			fmt.Fprintf(&b, "   entrada  %-8s %s\n", f.DD, f.What)
+		}
+		for _, f := range p.Outputs {
+			fmt.Fprintf(&b, "   salida   %-8s LRECL %-4d %s\n", f.DD, f.LRECL, f.What)
+		}
+		b.WriteString("\n")
+	}
+	fmt.Print(b.String())
+	return 0, os.WriteFile(filepath.Join(*outDir, "LEEME.txt"), []byte(b.String()), 0o644)
 }

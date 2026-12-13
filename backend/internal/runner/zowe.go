@@ -99,8 +99,8 @@ func (z *Zowe) zowe(ctx context.Context, args ...string) ([]byte, error) {
 	return z.exec(ctx, z.cfg.Zowe, append(args, z.cfg.ExtraArgs...)...)
 }
 
-// dsn arma el nombre del dataset de un archivo del caso: HLQ.PROG.CASO.DD (calificadores ≤ 8).
-func (z *Zowe) dsn(job Job, dd string) string {
+// DSN arma el nombre del dataset de un archivo del caso: HLQ.PROG.CASO.DD (calificadores ≤ 8).
+func (z *Zowe) DSN(job Job, dd string) string {
 	q := func(s string) string {
 		s = strings.ToUpper(regexp.MustCompile(`[^A-Z0-9#@$]`).ReplaceAllString(strings.ToUpper(s), ""))
 		if s == "" || s[0] >= '0' && s[0] <= '9' {
@@ -127,11 +127,11 @@ func (z *Zowe) JCL(job Job, screenLines []string) (string, error) {
 		if f.DD == "CMOBJIN" {
 			continue
 		}
-		ins = append(ins, dd{Name: f.DD, DSN: z.dsn(job, f.DD)})
+		ins = append(ins, dd{Name: f.DD, DSN: z.DSN(job, f.DD)})
 	}
 	for _, f := range job.Outputs {
 		if strings.HasPrefix(f.DD, "CMWKF") {
-			outs = append(outs, dd{Name: f.DD, DSN: z.dsn(job, f.DD), DCB: fmt.Sprintf("(RECFM=FB,LRECL=%d)", max(f.LRECL, 1))})
+			outs = append(outs, dd{Name: f.DD, DSN: z.DSN(job, f.DD), DCB: fmt.Sprintf("(RECFM=FB,LRECL=%d)", max(f.LRECL, 1))})
 		}
 	}
 	var reports []string
@@ -195,7 +195,7 @@ func (z *Zowe) Run(ctx context.Context, job Job) (Result, error) {
 			screen = strings.Split(strings.TrimRight(string(b), "\n"), "\n")
 			continue
 		}
-		ds := z.dsn(job, f.DD)
+		ds := z.DSN(job, f.DD)
 		_, _ = z.zowe(ctx, "zos-files", "delete", "data-set", ds, "--for-sure") // puede no existir
 		if _, err := z.zowe(ctx, "zos-files", "create", "data-set-sequential", ds,
 			"--record-format", "FB", "--record-length", strconv.Itoa(max(f.LRECL, 1)), "--size", "15TRK"); err != nil {
@@ -208,7 +208,7 @@ func (z *Zowe) Run(ctx context.Context, job Job) (Result, error) {
 	}
 	for _, f := range job.Outputs {
 		if strings.HasPrefix(f.DD, "CMWKF") {
-			_, _ = z.zowe(ctx, "zos-files", "delete", "data-set", z.dsn(job, f.DD), "--for-sure")
+			_, _ = z.zowe(ctx, "zos-files", "delete", "data-set", z.DSN(job, f.DD), "--for-sure")
 		}
 	}
 
@@ -277,7 +277,7 @@ func (z *Zowe) Run(ctx context.Context, job Job) (Result, error) {
 			continue
 		}
 		p := filepath.Join(job.OutputDir, f.DD+".bin")
-		if _, err := z.zowe(ctx, "zos-files", "download", "data-set", z.dsn(job, f.DD), "--binary", "--file", p); err != nil {
+		if _, err := z.zowe(ctx, "zos-files", "download", "data-set", z.DSN(job, f.DD), "--binary", "--file", p); err != nil {
 			fmt.Fprintf(&log, "no se pudo bajar %s (¿el paso no llegó a crearlo?): %v\n", f.DD, err)
 			continue
 		}

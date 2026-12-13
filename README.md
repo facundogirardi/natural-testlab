@@ -43,8 +43,13 @@ ntl importar FUENTE [DATA-AREAS...]                   carga el programa y genera
 ntl probar PROGRAMA [-casos C01,C02]                  ejecuta y compara con la línea base
 ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-comentario X] [-rechazar] [-casos ...]
 ntl reporte PROGRAMA CORRIDA [-o reporte.html | -o paquete.zip]
+ntl preparar PROGRAMA -o CARPETA [-casos ...] [-hlq X]  arma entradas EBCDIC + JCL por caso, sin tocar el host
 ntl servir                                            interfaz web
 ```
+
+`ntl preparar` sirve para revisar (y hacer aprobar) exactamente lo que se mandaría al mainframe antes de mandarlo: deja `CASO/entradas/JOB.jcl`, los work files en EBCDIC y un `LEEME.txt` con los datasets a crear.
+
+El analizador reconoce el estilo con prefijo `Ñ` (o `#`), `REDEFINE` en el nivel estándar (`1 REDEFINE #X`), `DECIDE ... VALUE` contra campos calculados (p. ej. `VALUE #V-PERIODO(1)`: el caso queda pendiente hasta que se complete el valor) y los batch con `INPUT` sin mapa (parámetro por CMOBJIN). En `esperado.registros` se puede fijar la cantidad exacta de registros de cada work file de salida.
 
 `ntl probar` termina con **0** si todo pasó, **1** si algún caso falló o dio error y **3** si hay casos nuevos sin aprobar: sirve para meterlo en un pipeline o en el control de pases (no se promueve un programa con regresiones).
 

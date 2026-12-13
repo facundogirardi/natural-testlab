@@ -466,7 +466,7 @@ func (e *Engine) runCase(ctx context.Context, p *Program, run *Run, c casegen.Ca
 			res.Outputs = append(res.Outputs, fileRef(caseDir, o.DD, o.What, path, o.Records()))
 		}
 	}
-	res.Checks = compare.Verify(compare.Expectations{RC: c.Expect.RC, Texts: c.Expect.Texts, NotTexts: c.Expect.NotTexts, MinRecords: c.Expect.MinRecords},
+	res.Checks = compare.Verify(compare.Expectations{RC: c.Expect.RC, Texts: c.Expect.Texts, NotTexts: c.Expect.NotTexts, MinRecords: c.Expect.MinRecords, Records: c.Expect.Records},
 		r.RC, r.Abend, outs)
 
 	checksOK := true
@@ -505,14 +505,18 @@ func (e *Engine) runCase(ctx context.Context, p *Program, run *Run, c casegen.Ca
 
 // materialize escribe los archivos de entrada del caso.
 func (e *Engine) materialize(p *Program, c casegen.Case, inDir, outDir string) (runner.Job, error) {
+	return e.materializeFor(e.Runner, p, c, inDir, outDir)
+}
+
+func (e *Engine) materializeFor(rn runner.Runner, p *Program, c casegen.Case, inDir, outDir string) (runner.Job, error) {
 	a := p.Analysis
 	job := runner.Job{Program: p.Name, CaseID: c.ID, Kind: a.Kind, InputDir: inDir, OutputDir: outDir}
 	ext := ".txt"
-	if e.Runner.Mode() == codec.EBCDIC {
+	if rn.Mode() == codec.EBCDIC {
 		ext = ".bin"
 	}
 	for _, wf := range a.WorkFilesIn {
-		cd, err := e.codecFor(a, wf, e.Runner.Mode(), e.Runner.CodePage())
+		cd, err := e.codecFor(a, wf, rn.Mode(), rn.CodePage())
 		if err != nil {
 			return job, err
 		}
@@ -552,7 +556,7 @@ func (e *Engine) materialize(p *Program, c casegen.Case, inDir, outDir string) (
 			continue
 		}
 		seen[wf.Number] = true
-		cd, err := e.codecFor(a, wf, e.Runner.Mode(), e.Runner.CodePage())
+		cd, err := e.codecFor(a, wf, rn.Mode(), rn.CodePage())
 		if err != nil {
 			return job, err
 		}

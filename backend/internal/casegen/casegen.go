@@ -29,6 +29,7 @@ type Expect struct {
 	Texts      []string    `json:"textos,omitempty"`          // deben aparecer en alguna salida
 	NotTexts   []string    `json:"textos_ausentes,omitempty"` // no deben aparecer
 	MinRecords map[int]int `json:"min_registros,omitempty"`   // work file de salida → mínimo de registros
+	Records    map[int]int `json:"registros,omitempty"`       // work file de salida → cantidad exacta de registros
 	Notes      []string    `json:"notas,omitempty"`
 }
 
@@ -164,6 +165,9 @@ func typical(f *natural.Field) string {
 	case "N", "P", "I":
 		if strings.Contains(n, "FECHA") && f.Length+f.Decimals == 8 {
 			return "20261201"
+		}
+		if (strings.Contains(n, "PERIODO") || strings.Contains(n, "AAAAMM")) && f.Length+f.Decimals == 6 {
+			return "202612"
 		}
 		v := "12345"
 		if f.Format == "I" && f.Length == 1 {
@@ -341,6 +345,11 @@ func (g *gen) ruleFires(r natural.Rule, values map[string]string) (fires, ok boo
 		v, has := values[r.DecideField]
 		if !has {
 			return false, false
+		}
+		for _, x := range r.Values {
+			if !strings.HasPrefix(x, "'") && !strings.HasPrefix(x, `"`) && !isNum(x) {
+				return false, false // algún VALUE es una variable del programa: no se puede evaluar
+			}
 		}
 		for _, x := range r.Values {
 			if unquote(x) == strings.TrimRight(v, " ") {
@@ -719,4 +728,9 @@ func subset(vals map[string]string, fields []string) map[string]string {
 		out[f] = vals[f]
 	}
 	return out
+}
+
+func isNum(s string) bool {
+	_, err := strconv.ParseFloat(s, 64)
+	return err == nil
 }
