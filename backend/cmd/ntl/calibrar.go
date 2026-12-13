@@ -42,7 +42,7 @@ func calibrar(args []string) (int, error) {
 		ext := strings.ToUpper(filepath.Ext(path))
 		name := strings.ToUpper(strings.TrimSuffix(d.Name(), filepath.Ext(d.Name())))
 		switch ext {
-		case ".NSL", ".NSA", ".NSG":
+		case ".NSL", ".NSA", ".NSG", ".NSM":
 			if _, ok := areas[name]; !ok {
 				areas[name] = path
 			}

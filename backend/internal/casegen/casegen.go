@@ -64,6 +64,7 @@ type gen struct {
 	a       *natural.Analysis
 	inputs  map[string]bool
 	fields  map[string]*natural.Field
+	aliases map[string]natural.Alias // redefiniciones de campos de entrada
 	nominal map[string]string
 	cases   []Case
 }
@@ -76,7 +77,14 @@ func Generate(a *natural.Analysis) []Case {
 			g.fields[name] = f
 		}
 	}
+	g.aliases = map[string]natural.Alias{}
+	for name, al := range a.Data.Aliases() {
+		if g.inputs[name] && g.inputs[al.Base] {
+			g.aliases[name] = al
+		}
+	}
 	g.nominal = g.buildNominal()
+	g.consistentNominal()
 
 	switch a.Kind {
 	case natural.KindOnline:
@@ -643,9 +651,12 @@ func (g *gen) expectFor(r natural.Rule) Expect {
 				e.Texts = append(e.Texts, msg)
 			}
 		case strings.HasPrefix(eff, "TERMINATE"):
-			rc := 0
-			fmt.Sscanf(strings.TrimPrefix(eff, "TERMINATE"), "%d", &rc)
-			e.RC = &rc
+			arg := strings.TrimSpace(strings.TrimPrefix(eff, "TERMINATE"))
+			if rc, err := strconv.Atoi(arg); err == nil || arg == "" {
+				e.RC = &rc
+			} else { // TERMINATE #RC: el código sale de una variable
+				e.Notes = append(e.Notes, fmt.Sprintf("Termina con TERMINATE %s: verificar el RC (el valor sale de %s).", arg, arg))
+			}
 		case strings.HasPrefix(eff, "MOVE '"):
 			lit := eff[len("MOVE "):]
 			if i := strings.Index(lit, "' TO "); i > 0 {

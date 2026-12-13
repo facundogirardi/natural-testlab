@@ -185,6 +185,10 @@ func parseDefineData(lines []srcLine, load AreaLoader, d *DataDef, depth int) {
 			if i := strings.IndexAny(f.Name, " ("); i > 0 {
 				f.Name = f.Name[:i]
 			}
+		case fillerRe.MatchString(rest): // FILLER 68X: relleno de n bytes
+			fm := fillerRe.FindStringSubmatch(rest)
+			n, _ := strconv.Atoi(fm[1] + fm[2])
+			f.Format, f.Length = "A", n
 		case viewRe.MatchString(rest):
 			f.DDM = viewRe.FindStringSubmatch(rest)[1]
 			lastView = f.Name
@@ -326,3 +330,40 @@ func (d *DataDef) Layout(f *Field) []*Field {
 	}
 	return f.Elementary()
 }
+
+// Alias es un campo que redefine otro (o una parte): 2 #FECHA-A (A8) + REDEFINE #FECHA-A + 3 #FECHA (N8).
+type Alias struct {
+	Field  *Field `json:"-"`
+	Base   string `json:"base"`
+	Offset int    `json:"desde"` // byte donde empieza dentro del campo redefinido
+}
+
+// Aliases devuelve, por nombre, los campos elementales que redefinen a otro campo elemental.
+// Todas las redefiniciones cuentan (un campo puede tener varias).
+func (d *DataDef) Aliases() map[string]Alias {
+	out := map[string]Alias{}
+	var walk func(fs []*Field)
+	walk = func(fs []*Field) {
+		for _, f := range fs {
+			if f.Redefine {
+				base := d.byName[f.Name]
+				if base != nil && !base.IsGroup() && base.Occurs <= 1 {
+					off := 0
+					for _, e := range f.Elementary() {
+						if e.Occurs <= 1 {
+							if _, dup := out[e.Name]; !dup {
+								out[e.Name] = Alias{Field: e, Base: base.Name, Offset: off}
+							}
+						}
+						off += e.Bytes() * max(1, e.Occurs)
+					}
+				}
+			}
+			walk(f.Children)
+		}
+	}
+	walk(d.Roots)
+	return out
+}
+
+var fillerRe = regexp.MustCompile(`^(?:(\d+)X|\(X(\d+)\))$`)

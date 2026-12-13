@@ -202,3 +202,75 @@ func TestMedirCobertura(t *testing.T) {
 		t.Errorf("sin robustez: %+v", c)
 	}
 }
+
+// Patrón habitual: el campo llega alfanumérico y se valida por un REDEFINE numérico; la fecha
+// de proceso llega por INPUT (CMOBJIN) en un batch.
+const redefSrc = `DEFINE DATA LOCAL
+1 #FPROC (A8)
+1 #REG
+  2 #CTA (N5)
+  2 #FEC-A (A8)
+  2 REDEFINE #FEC-A
+    3 #FEC (N8)
+  2 #IMP-A (A10)
+  2 REDEFINE #IMP-A
+    3 #IMP (N8.2)
+1 #TOT (P13.2)
+END-DEFINE
+INPUT #FPROC
+IF #FPROC = ' '
+  WRITE 'FALTA FECHA DE PROCESO'
+  TERMINATE 8
+END-IF
+READ WORK FILE 1 #REG
+  IF #FEC NE MASK (YYYYMMDD)
+    WRITE 'FECHA INVALIDA' #CTA
+    ESCAPE TOP
+  END-IF
+  ADD #IMP TO #TOT
+END-WORK
+END
+`
+
+func TestRedefineYParametroBatch(t *testing.T) {
+	a := natural.Analyze("REDEF.NSP", redefSrc, nil)
+	if a.Kind != natural.KindBatch {
+		t.Fatalf("tipo: %s", a.Kind)
+	}
+	for _, r := range a.Rules {
+		if strings.Contains(r.Text, "#FEC") && r.Source != "entrada" {
+			t.Errorf("la regla sobre el REDEFINE de un campo de entrada es de entrada: %+v", r)
+		}
+	}
+	risk := map[string]natural.FieldCheck{}
+	for _, f := range a.Fields {
+		risk[f.Field] = f
+	}
+	if f := risk["#FEC-A"]; !f.Shape || f.Risk != "" || len(f.Via) == 0 {
+		t.Errorf("#FEC-A se valida con MASK por su REDEFINE: %+v", f)
+	}
+	if f := risk["#IMP-A"]; !f.Numeric || len(f.Calc) == 0 || f.Risk == "" {
+		t.Errorf("#IMP-A se suma por su REDEFINE sin IS: %+v", f)
+	}
+
+	cases := Generate(a)
+	var mes13, fproc, letras bool
+	for _, c := range cases {
+		recs := c.WorkFiles[1]
+		if strings.Contains(c.Title, "#FEC") && len(recs) == 1 && strings.HasPrefix(recs[0]["#FEC-A"], "2026") && recs[0]["#FEC-A"][4:6] == "13" {
+			mes13 = true // el mes 13 del MASK queda grabado en el campo que llega en el registro
+		}
+		if strings.Contains(c.Title, "#FPROC") && len(c.Screens) == 1 && strings.TrimSpace(c.Screens[0]["#FPROC"]) == "" {
+			fproc = true // la regla sobre el parámetro cambia el parámetro
+		}
+		if c.Kind == "robustez" && strings.Contains(c.Title, "#IMP-A") {
+			letras = true
+		}
+	}
+	if !mes13 || !fproc || !letras {
+		t.Errorf("mes 13 en #FEC-A: %v · #FPROC en blanco: %v · robustez #IMP-A: %v", mes13, fproc, letras)
+		for _, c := range cases {
+			t.Log(c.ID, c.Kind, c.Title, c.WorkFiles, c.Screens)
+		}
+	}
+}

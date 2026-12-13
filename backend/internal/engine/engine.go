@@ -76,7 +76,7 @@ type Program struct {
 }
 
 var sourceExt = map[string]bool{".NSP": true, ".NSN": true, ".NSS": true, ".NSH": true, ".NAT": true, ".TXT": true}
-var areaExt = []string{".NSL", ".NSA", ".NSG"}
+var areaExt = []string{".NSL", ".NSA", ".NSG", ".NSM"} // data areas y mapas
 
 // Import guarda el fuente (y sus data areas), lo analiza y genera los casos.
 // Si el programa ya existía, conserva los casos manuales o editados.
@@ -185,10 +185,11 @@ func (e *Engine) analyze(prog, mainFile string) (*Program, error) {
 type programMeta struct {
 	Main       string `json:"fuente_principal"`
 	SourceHash string `json:"fuente_sha256"`
+	Analyzer   int    `json:"version_analizador,omitempty"`
 }
 
 func (p *Program) meta(main string) programMeta {
-	return programMeta{Main: main, SourceHash: p.SourceHash}
+	return programMeta{Main: main, SourceHash: p.SourceHash, Analyzer: natural.AnalyzerVersion}
 }
 
 // mergeGenerated agrega los generados con IDs que no choquen con los manuales.
@@ -229,6 +230,11 @@ func (e *Engine) Load(prog string) (*Program, error) {
 	var m programMeta
 	if err := e.Store.ReadJSON(prog, &m, "programa.json"); err != nil {
 		return nil, err
+	}
+	// analizado con una versión anterior: se reanaliza el fuente guardado
+	// (los casos manuales y editados se conservan)
+	if m.Analyzer < natural.AnalyzerVersion && m.Main != "" {
+		return e.analyze(prog, m.Main)
 	}
 	p.SourceHash = m.SourceHash
 	if err := e.Store.ReadJSON(prog, &p.Analysis, "analisis.json"); err != nil {

@@ -414,14 +414,14 @@ func (g *gen) robustness(build func(map[string]string) Case) {
 		}
 		type variant struct{ v, why string }
 		var vs []variant
-		numeric := isNumericFormat(f.Format)
+		numeric := isNumericFormat(f.Format) || fc.Numeric
 		w := max(f.Length, 1)
 		if numeric && !fc.Shape {
 			vs = append(vs,
 				variant{codec.RawPrefix + strings.Repeat("A", min(w, 3)), "dato no numérico (letras)"},
 				variant{codec.RawPrefix, "campo en blancos"})
 		}
-		if numeric && !fc.Checked {
+		if isNumericFormat(f.Format) && !fc.Checked {
 			vs = append(vs, variant{"0", "cero"}, variant{maxValue(f), "valor máximo"})
 			if f.Format != "N" {
 				vs = append(vs, variant{"-1", "negativo"})

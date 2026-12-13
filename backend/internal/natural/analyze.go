@@ -16,8 +16,13 @@ const (
 	KindSubprogram = "subprograma"
 )
 
+// AnalyzerVersion cambia cuando el análisis mejora de forma que los programas
+// ya importados deben reanalizarse (p. ej. formatos que antes no se entendían).
+const AnalyzerVersion = 2
+
 // Analysis es el resultado del análisis de un programa.
 type Analysis struct {
+	load         AreaLoader // data areas y mapas (no se guarda)
 	Program      string     `json:"programa"`
 	Kind         string     `json:"tipo"`
 	KindReason   string     `json:"tipo_motivo"`
@@ -127,6 +132,7 @@ func splitLines(src string) []srcLine {
 
 func stripComment(s string) string {
 	quote := byte(0)
+	depth := 0 // (A6/*): dentro de paréntesis "/*" es un límite variable, no un comentario
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
@@ -136,7 +142,11 @@ func stripComment(s string) string {
 			}
 		case c == '\'' || c == '"':
 			quote = c
-		case c == '/' && i+1 < len(s) && s[i+1] == '*':
+		case c == '(':
+			depth++
+		case c == ')' && depth > 0:
+			depth--
+		case c == '/' && i+1 < len(s) && s[i+1] == '*' && depth == 0:
 			return s[:i]
 		}
 	}
@@ -167,6 +177,7 @@ func upperCode(s string) string {
 func tokenize(s string) []string {
 	var toks []string
 	i := 0
+	depth := 0
 	for i < len(s) {
 		c := s[i]
 		switch {
@@ -180,6 +191,11 @@ func tokenize(s string) []string {
 			toks = append(toks, s[i:min(j+1, len(s))])
 			i = j + 1
 		case c == '(' || c == ')' || c == '/':
+			if c == '(' {
+				depth++
+			} else if c == ')' && depth > 0 {
+				depth--
+			}
 			toks = append(toks, string(c))
 			i++
 		case c == '<' || c == '>' || c == '=' || c == '^':
@@ -194,6 +210,16 @@ func tokenize(s string) []string {
 			j := i
 			for j < len(s) && !strings.ContainsRune(" \t,;'\"()<>=^/", rune(s[j])) {
 				j++
+			}
+			// coma decimal fuera de paréntesis: 999999999999,99 es un solo número
+			if depth == 0 && j+1 < len(s) && s[j] == ',' && isDigits(s[i:j]) && s[j+1] >= '0' && s[j+1] <= '9' {
+				k := j + 1
+				for k < len(s) && s[k] >= '0' && s[k] <= '9' {
+					k++
+				}
+				toks = append(toks, s[i:j]+"."+s[j+1:k])
+				i = k
+				continue
 			}
 			toks = append(toks, s[i:j])
 			i = j
@@ -249,6 +275,9 @@ func statements(lines []srcLine) []stmt {
 			label = strings.TrimSuffix(toks[0], ".")
 			toks = toks[1:]
 		}
+		if toks[0] == "VALUES" { // DECIDE ... VALUES 1: variante de VALUE
+			toks[0] = "VALUE"
+		}
 		if stmtKeywords[toks[0]] || len(out) == 0 || isAssignment(toks) {
 			out = append(out, stmt{Line: l.N, Last: l.N, Label: label, Toks: toks, Text: strings.TrimSpace(l.Text)})
 			continue
@@ -295,7 +324,7 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 	}
 	base := strings.ToUpper(filepath.Base(name))
 	ext := filepath.Ext(base)
-	a := &Analysis{Program: strings.TrimSuffix(base, ext), Data: &DataDef{}}
+	a := &Analysis{Program: strings.TrimSuffix(base, ext), Data: &DataDef{}, load: load}
 	lines := splitLines(src)
 	a.Lines = strings.Count(src, "\n") + 1
 
@@ -552,8 +581,8 @@ func (a *Analysis) screen(s stmt) Screen {
 			for i < len(toks) && toks[i] != ")" {
 				i++
 			}
-		case t == "MARK" || t == "WINDOW" || t == "ALARM":
-			i++ // MARK *#CAMPO / WINDOW 'X'
+		case t == "MARK" || t == "WINDOW" || t == "ALARM" || t == "TEXT":
+			i++ // MARK *#CAMPO / WINDOW 'X' / WITH TEXT #MENSAJE
 		default:
 			if f := a.Data.Lookup(t); f != nil {
 				for _, e := range f.Elementary() {
@@ -562,7 +591,15 @@ func (a *Analysis) screen(s stmt) Screen {
 			}
 		}
 	}
-	if sc.Map != "" && len(sc.Fields) == 0 {
+	mapSrc := ""
+	if sc.Map != "" && len(sc.Fields) == 0 && a.load != nil {
+		mapSrc = a.load(sc.Map)
+		sc.Fields = a.mapFields(mapSrc)
+	}
+	if sc.Fields == nil {
+		sc.Fields = []string{} // mapa sin campos de entrada (solo texto y teclas)
+	}
+	if sc.Map != "" && len(sc.Fields) == 0 && mapSrc == "" {
 		a.Warnings = append(a.Warnings, fmt.Sprintf("línea %d: INPUT USING MAP '%s' sin lista de campos: completá los campos del mapa en los casos", s.Line, sc.Map))
 	}
 	return sc
@@ -643,6 +680,9 @@ func (a *Analysis) classify(ext string) {
 	case len(a.Screens) > 0 && len(a.WorkFilesIn) > 0 && !a.hasMap():
 		a.Kind = KindBatch
 		a.KindReason = fmt.Sprintf("lee %d work file(s); el INPUT sin mapa recibe parámetros (en batch vienen por CMOBJIN)", len(a.WorkFilesIn))
+	case len(a.Screens) > 0 && len(a.WorkFilesOut) > 0 && !a.hasMap():
+		a.Kind = KindBatch
+		a.KindReason = fmt.Sprintf("graba %d work file(s); el INPUT sin mapa recibe parámetros (en batch vienen por CMOBJIN)", len(a.WorkFilesOut))
 	case len(a.Screens) > 0:
 		a.Kind, a.KindReason = KindOnline, fmt.Sprintf("tiene %d INPUT: se prueba alimentando las pantallas", len(a.Screens))
 	case len(a.Parameters) > 0 && len(a.WorkFilesIn) == 0:
@@ -671,6 +711,12 @@ func (a *Analysis) InputFields() map[string]bool {
 	}
 	for _, p := range a.Parameters {
 		m[p] = true
+	}
+	// lo que redefine un campo de entrada también es entrada (#FECHA (N8) sobre #FECHA-A (A8))
+	for name, al := range a.Data.Aliases() {
+		if m[al.Base] {
+			m[name] = true
+		}
 	}
 	return m
 }
@@ -1092,8 +1138,10 @@ type FieldCheck struct {
 	Calc    []int    `json:"calculos,omitempty"` // líneas donde se usa en una cuenta
 	Risk    string   `json:"riesgo,omitempty"`   // por qué conviene probarlo
 	Date    bool     `json:"parece_fecha,omitempty"`
-	Key     bool     `json:"clave_adabas,omitempty"` // se usa para buscar en Adabas
-	Unused  bool     `json:"sin_uso,omitempty"`      // el programa lo recibe pero no lo usa
+	Key     bool     `json:"clave_adabas,omitempty"`   // se usa para buscar en Adabas
+	Unused  bool     `json:"sin_uso,omitempty"`        // el programa lo recibe pero no lo usa
+	Via     []string `json:"redefiniciones,omitempty"` // REDEFINE por los que se lo valida o usa
+	Numeric bool     `json:"numerico,omitempty"`       // se usa como número (él o una redefinición)
 }
 
 var calcVerbs = toSet(`ADD SUBTRACT MULTIPLY DIVIDE COMPUTE`)
@@ -1122,6 +1170,22 @@ func (a *Analysis) fieldChecks(sts []stmt) []FieldCheck {
 	for _, p := range a.Parameters {
 		add(p, "parámetro")
 	}
+	// las redefiniciones de un campo cuentan como el campo: #FECHA (N8) sobre #FECHA-A (A8)
+	aliases := a.Data.Aliases()
+	baseOf := map[string]string{}
+	aliasesOf := map[string][]string{}
+	for _, name := range order {
+		baseOf[name] = name
+	}
+	for al, info := range aliases {
+		if _, ok := origin[info.Base]; ok {
+			baseOf[al] = info.Base
+			aliasesOf[info.Base] = append(aliasesOf[info.Base], al)
+		}
+	}
+	for _, v := range aliasesOf {
+		slices.Sort(v)
+	}
 	// usado: aparece en alguna sentencia que no es la que lo recibe
 	used := map[string]bool{}
 	for _, s := range sts {
@@ -1129,8 +1193,8 @@ func (a *Analysis) fieldChecks(sts []stmt) []FieldCheck {
 			continue
 		}
 		for _, t := range s.Toks {
-			if _, ok := origin[t]; ok {
-				used[t] = true
+			if b, ok := baseOf[t]; ok {
+				used[b] = true
 			}
 		}
 	}
@@ -1152,13 +1216,36 @@ func (a *Analysis) fieldChecks(sts []stmt) []FieldCheck {
 			}
 			numeric = f.Format == "N" || f.Format == "P" || f.Format == "I"
 		}
+		// en pantalla Natural no acepta letras en un campo numérico: el formato ya está controlado
+		if numeric && fc.Origin == "pantalla" {
+			fc.Shape = true
+		}
 		up := strings.ToUpper(name)
 		fc.Date = strings.Contains(up, "FECHA") || strings.Contains(up, "FEC-") || strings.HasSuffix(up, "-FEC") || strings.Contains(up, "AAAAMMDD")
+		group := append([]string{name}, aliasesOf[name]...)
+		via := map[string]bool{}
+		for _, al := range aliasesOf[name] {
+			if af := aliases[al].Field; af != nil && (af.Format == "N" || af.Format == "P" || af.Format == "I") && used[name] {
+				for _, s := range sts {
+					if s.kw(0) != "DEFINE" && slices.Contains(s.Toks, al) {
+						numeric, via[al] = true, true
+						break
+					}
+				}
+			}
+			ua := strings.ToUpper(al)
+			if strings.Contains(ua, "FECHA") || strings.Contains(ua, "FEC-") {
+				fc.Date = true
+			}
+		}
 		for _, r := range a.Rules {
-			hit := r.DecideField == name
+			hit := slices.Contains(group, r.DecideField)
 			for _, c := range r.Comparisons {
-				if c.Field == name {
+				if slices.Contains(group, c.Field) {
 					hit = true
+					if c.Field != name {
+						via[c.Field] = true
+					}
 					if c.Op == "IS" || c.Op == "IS NOT" || c.Op == "MASK" || c.Op == "NOT MASK" {
 						fc.Shape = true
 					}
@@ -1170,11 +1257,25 @@ func (a *Analysis) fieldChecks(sts []stmt) []FieldCheck {
 			}
 		}
 		for _, s := range sts {
-			if calcVerbs[s.kw(0)] && slices.Contains(s.Toks, name) {
-				fc.Calc = append(fc.Calc, s.Line)
+			if !calcVerbs[s.kw(0)] {
+				continue
+			}
+			for _, g := range group {
+				if slices.Contains(s.Toks, g) {
+					fc.Calc = append(fc.Calc, s.Line)
+					break
+				}
 			}
 		}
-		key := keys[name]
+		key := false
+		for _, g := range group {
+			key = key || keys[g]
+		}
+		for v := range via {
+			fc.Via = append(fc.Via, v)
+		}
+		slices.Sort(fc.Via)
+		fc.Numeric = numeric
 		if key {
 			fc.Key = true
 		}
@@ -1225,4 +1326,47 @@ func isAssignment(toks []string) bool {
 		}
 	}
 	return i+1 < len(toks) && toks[i] == ":" && toks[i+1] == "="
+}
+
+func isDigits(s string) bool {
+	s = strings.TrimLeft(s, "+-")
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+var mapParamRe = regexp.MustCompile(`^\s*1\s+([^\s(]+)\s*(?:\(([^)]*)\))?`)
+
+// mapFields lee los campos de un mapa (.NSM) de su DEFINE DATA PARAMETER: los que el programa
+// también define, sin las variables de control (formato C).
+func (a *Analysis) mapFields(src string) []string {
+	var out []string
+	in := false
+	for _, l := range strings.Split(src, "\n") {
+		up := strings.ToUpper(strings.TrimSpace(l))
+		switch {
+		case strings.HasPrefix(up, "DEFINE DATA"):
+			in = true
+			continue
+		case strings.HasPrefix(up, "END-DEFINE"):
+			return out
+		}
+		if !in {
+			continue
+		}
+		m := mapParamRe.FindStringSubmatch(up)
+		if m == nil || strings.HasPrefix(strings.TrimSpace(m[2]), "C") {
+			continue
+		}
+		if f := a.Data.Lookup(m[1]); f != nil && !f.IsGroup() && f.View == "" && !slices.Contains(out, f.Name) {
+			out = append(out, f.Name)
+		}
+	}
+	return out
 }

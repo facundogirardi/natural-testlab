@@ -176,3 +176,82 @@ func TestAsignacionDespuesDeWorkFile(t *testing.T) {
 		t.Fatalf("work file: %+v", a.WorkFilesOut)
 	}
 }
+
+func TestValuesYBatchConParametro(t *testing.T) {
+	src := "DEFINE DATA LOCAL\n1 #FECHA (A8)\n1 #PER (N1)\n1 #LINEA (A80)\nEND-DEFINE\n" +
+		"INPUT #FECHA\nIF #FECHA = ' '\n  TERMINATE 8\nEND-IF\n" +
+		"DECIDE ON FIRST VALUE OF #PER\n  VALUES 1\n    WRITE WORK FILE 1 #LINEA\n  VALUES 2\n    WRITE WORK FILE 2 #LINEA\n  NONE IGNORE\nEND-DECIDE\nEND\n"
+	a := Analyze("PARAM.NSP", src, nil)
+	if a.Kind != KindBatch {
+		t.Errorf("INPUT sin mapa que graba work files es batch: %s (%s)", a.Kind, a.KindReason)
+	}
+	if len(a.Warnings) > 0 {
+		t.Errorf("VALUES es un VALUE del DECIDE: %v", a.Warnings)
+	}
+	n := 0
+	for _, r := range a.Rules {
+		if r.Kind == "VALUE" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("se esperaban 2 VALUE: %+v", a.Rules)
+	}
+}
+
+func TestComaDecimal(t *testing.T) {
+	if got := tokenize("IF #IMP GT 999999999999,99"); got[len(got)-1] != "999999999999.99" {
+		t.Errorf("coma decimal: %q", got)
+	}
+	if got := tokenize("#T(1,2) := 0"); len(got) < 4 || got[2] != "1" || got[3] != "2" {
+		t.Errorf("subíndices: %q", got)
+	}
+}
+
+func TestCamposDelMapa(t *testing.T) {
+	src := "DEFINE DATA LOCAL\n1 #CTA (N5)\n1 #NOMBRE (A20)\n1 #MSG (A60)\nEND-DEFINE\n" +
+		"INPUT WITH TEXT #MSG USING MAP 'PANT01M'\nIF #CTA = 0\n  REINPUT 'CUENTA OBLIGATORIA' MARK *#CTA\nEND-IF\nEND\n"
+	mapa := "* mapa\nDEFINE DATA PARAMETER\n1 #CTA (N05,0)\n1 #NOMBRE (A020)\n1  #CV-CTA (C)\nEND-DEFINE\n"
+	a := Analyze("PANT01P.NSP", src, func(n string) string {
+		if n == "PANT01M" {
+			return mapa
+		}
+		return ""
+	})
+	if len(a.Screens) != 1 || strings.Join(a.Screens[0].Fields, ",") != "#CTA,#NOMBRE" {
+		t.Fatalf("campos del mapa: %+v", a.Screens)
+	}
+	if len(a.Warnings) > 0 {
+		t.Errorf("advertencias: %v", a.Warnings)
+	}
+}
+
+func TestArrayLimiteVariable(t *testing.T) {
+	src := "DEFINE DATA LOCAL\n1 #T\n  2 #CLAVES (A6/*)  /* tabla\n  2 #CANT (N3)\nEND-DEFINE\nEND\n"
+	a := Analyze("ARR.NSP", src, nil)
+	if len(a.Data.Warnings)+len(a.Warnings) > 0 {
+		t.Errorf("(A6/*) no es un comentario: %v %v", a.Data.Warnings, a.Warnings)
+	}
+	if f := a.Data.Lookup("#CANT"); f == nil {
+		t.Errorf("no está #CANT")
+	}
+}
+
+func TestFillerX(t *testing.T) {
+	src := "DEFINE DATA LOCAL\n1 #REG (A20)\n1 REDEFINE #REG\n  2 #COD (A2)\n  2 FILLER 15X\n  2 #TIPO (A3)\nEND-DEFINE\nREAD WORK FILE 1 #REG\nEND-WORK\nEND\n"
+	a := Analyze("FIL.NSP", src, nil)
+	if len(a.WorkFilesIn) != 1 || a.WorkFilesIn[0].Bytes != 20 {
+		t.Fatalf("registro: %+v", a.WorkFilesIn)
+	}
+	if f := a.Data.Lookup("FILLER"); f == nil || f.Format != "A" || f.Length != 15 {
+		t.Errorf("FILLER 15X: %+v", f)
+	}
+}
+
+func TestFillerXParentesis(t *testing.T) {
+	src := "DEFINE DATA LOCAL\n1 #REG (A10)\n1 REDEFINE #REG\n  2 #COD (A2)\n  2 FILLER (X5) /* relleno\n  2 #TIPO (A3)\nEND-DEFINE\nREAD WORK FILE 1 #REG\nEND-WORK\nEND\n"
+	a := Analyze("FIL.NSP", src, nil)
+	if f := a.Data.Lookup("FILLER"); f == nil || f.Format != "A" || f.Length != 5 {
+		t.Errorf("FILLER (X5): %+v", f)
+	}
+}

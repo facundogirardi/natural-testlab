@@ -12,7 +12,7 @@ import (
 // add agrega el caso. En un batch que recibe parámetros por INPUT, el caso lleva esos datos.
 func (g *gen) add(c Case) {
 	if g.a.Kind == natural.KindBatch && len(g.a.Screens) > 0 && c.Screens == nil {
-		c.Screens = []map[string]string{subset(g.nominal, g.a.Screens[0].Fields)}
+		c.Screens = []map[string]string{subset(g.fold(g.nominal), g.a.Screens[0].Fields)}
 	}
 	if c.DBChecks == nil && len(c.Preconditions) > 0 {
 		c.DBChecks = g.dbChecks(firstValues(c), true)
@@ -26,7 +26,7 @@ func (g *gen) records(vals ...map[string]string) map[int][]map[string]string {
 	for _, wf := range g.a.WorkFilesIn {
 		recs := []map[string]string{}
 		for _, v := range vals {
-			recs = append(recs, subset(v, wf.Fields))
+			recs = append(recs, subset(g.fold(v), wf.Fields))
 		}
 		out[wf.Number] = recs
 	}
@@ -78,7 +78,7 @@ func (g *gen) batch() {
 				pending = "El valor a comparar es " + ref + ", que el programa calcula: completá el registro con el valor que toma para los parámetros de este caso."
 			}
 			g.add(Case{Title: fmt.Sprintf("Regla %s (completar)", r.ID), Purpose: describe(r), Kind: "regla", RuleID: r.ID, Line: r.Line,
-				WorkFiles: g.records(g.nominal), Expect: g.expectFor(r),
+				WorkFiles: g.records(g.nominal), Screens: g.batchScreens(g.nominal), Expect: g.expectFor(r),
 				Pending: pending})
 			continue
 		}
@@ -91,11 +91,12 @@ func (g *gen) batch() {
 				RuleID:    r.ID,
 				Line:      r.Line,
 				WorkFiles: g.records(v),
+				Screens:   g.batchScreens(v),
 				Expect:    g.expectFor(r),
 			})
 		}
 		for _, x := range g.coverage(r, vs) {
-			g.add(g.coverageCase(r, x, Case{WorkFiles: g.records(x.vals)}))
+			g.add(g.coverageCase(r, x, Case{WorkFiles: g.records(x.vals), Screens: g.batchScreens(x.vals)}))
 		}
 	}
 
@@ -114,7 +115,9 @@ func (g *gen) batch() {
 			e := g.expectFor(r)
 			rc := e.RC
 			e.RC = nil
-			e.Notes = append(e.Notes, fmt.Sprintf("Si la condición %q se cumple con este lote, el programa termina con TERMINATE %d. Confirmalo al aprobar.", r.Text, deref(rc)))
+			if rc != nil {
+				e.Notes = append(e.Notes, fmt.Sprintf("Si la condición %q se cumple con este lote, el programa termina con TERMINATE %d. Verificalo en la salida.", r.Text, *rc))
+			}
 			g.add(Case{
 				Title:     fmt.Sprintf("Lote con todos los registros rechazados (regla %s)", r.ID),
 				Purpose:   describe(r),
@@ -136,10 +139,13 @@ func (g *gen) batch() {
 			})
 		}
 	}
-	if hasInput {
-		g.robustness(func(vals map[string]string) Case { return Case{WorkFiles: g.records(vals)} })
+	build := func(vals map[string]string) Case {
+		return Case{WorkFiles: g.records(vals), Screens: g.batchScreens(vals)}
 	}
-	g.adabasRules(func(vals map[string]string) Case { return Case{WorkFiles: g.records(vals)} })
+	if hasInput || len(g.a.Screens) > 0 {
+		g.robustness(build)
+	}
+	g.adabasRules(build)
 }
 
 func (g *gen) online() {
@@ -153,7 +159,7 @@ func (g *gen) online() {
 		}
 	}
 	screen := func(vals map[string]string) []map[string]string {
-		s := subset(vals, sc.Fields)
+		s := subset(g.fold(vals), sc.Fields)
 		s[KeyField] = "ENTER"
 		seq := []map[string]string{s}
 		if exitKey != "" {
@@ -213,7 +219,7 @@ func (g *gen) online() {
 }
 
 func (g *gen) subprogram() {
-	params := func(vals map[string]string) map[string]string { return subset(vals, g.a.Parameters) }
+	params := func(vals map[string]string) map[string]string { return subset(g.fold(vals), g.a.Parameters) }
 	note := "Se ejecuta con el programa conductor generado (CALLNAT con estos parámetros y escritura de los parámetros de salida)."
 	g.add(Case{Title: "Parámetros válidos (camino normal)", Purpose: describeValues(params(g.nominal)), Kind: "nominal",
 		Params: params(g.nominal), Preconditions: g.dbPreconditions(g.nominal), Expect: Expect{NotTexts: g.errorTexts(), Notes: []string{note}}})
@@ -342,13 +348,6 @@ func describeValues(vals map[string]string) string {
 	return changed(map[string]string{}, vals)
 }
 
-func deref(p *int) int {
-	if p == nil {
-		return 0
-	}
-	return *p
-}
-
 func fieldsOf(r natural.Rule) []string {
 	if r.DecideField != "" {
 		return []string{r.DecideField}
@@ -426,4 +425,13 @@ func (g *gen) rejectedBefore(vals map[string]string, line int) bool {
 		}
 	}
 	return false
+}
+
+// batchScreens: en un batch que recibe parámetros por INPUT (CMOBJIN), la pantalla del caso con
+// los valores del caso (nil si no tiene INPUT).
+func (g *gen) batchScreens(vals map[string]string) []map[string]string {
+	if len(g.a.Screens) == 0 {
+		return nil
+	}
+	return []map[string]string{subset(g.fold(vals), g.a.Screens[0].Fields)}
 }

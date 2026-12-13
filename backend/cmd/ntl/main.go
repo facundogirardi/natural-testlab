@@ -146,7 +146,7 @@ func analizar(args []string) (int, error) {
 		dir = filepath.Dir(pos[0])
 	}
 	a := natural.Analyze(pos[0], string(src), func(area string) string {
-		for _, ext := range []string{".NSL", ".NSA", ".NSG", ".nsl", ".nsa", ".nsg"} {
+		for _, ext := range []string{".NSL", ".NSA", ".NSG", ".NSM", ".nsl", ".nsa", ".nsg", ".nsm"} {
 			if b, err := os.ReadFile(filepath.Join(dir, area+ext)); err == nil {
 				return string(b)
 			}
