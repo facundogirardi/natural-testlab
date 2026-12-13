@@ -1,0 +1,155 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"natural-testlab/internal/engine"
+	"natural-testlab/internal/runner"
+)
+
+func newServer(t *testing.T, userHeader string) http.Handler {
+	t.Helper()
+	root := t.TempDir()
+	sim := filepath.Join(t.TempDir(), "ntl-sim")
+	if runtime.GOOS == "windows" {
+		sim += ".exe"
+	}
+	if out, err := exec.Command("go", "build", "-o", sim, "../../cmd/ntl-sim").CombinedOutput(); err != nil {
+		t.Fatalf("no se pudo compilar el simulador: %v\n%s", err, out)
+	}
+	cfg := runner.DefaultConfig()
+	cfg.Command = runner.CommandConfig{Args: []string{sim, "{programa}"}, TimeoutSec: 30}
+	b, _ := json.Marshal(cfg)
+	if err := os.WriteFile(filepath.Join(root, "ntl.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e, err := engine.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return (&Server{Engine: e, UserHeader: userHeader}).Handler("")
+}
+
+func do(t *testing.T, h http.Handler, method, url string, body any, hdr map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	var r *http.Request
+	switch b := body.(type) {
+	case nil:
+		r = httptest.NewRequest(method, url, nil)
+	default:
+		j, _ := json.Marshal(b)
+		r = httptest.NewRequest(method, url, bytes.NewReader(j))
+		r.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func upload(t *testing.T, h http.Handler, names ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for _, n := range names {
+		b, err := os.ReadFile(filepath.Join("../../../ejemplos/fuentes", n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fw, _ := mw.CreateFormFile("archivos", n)
+		fw.Write(b)
+	}
+	mw.Close()
+	r := httptest.NewRequest("POST", "/api/programas", &buf)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestCycle(t *testing.T) {
+	h := newServer(t, "")
+	if w := upload(t, h, "CTAS0020.NSP", "CTAS020L.NSL"); w.Code != 200 {
+		t.Fatalf("importar: %d %s", w.Code, w.Body)
+	}
+
+	w := do(t, h, "POST", "/api/programas/CTAS0020/corridas", map[string]any{}, nil)
+	if w.Code != 200 {
+		t.Fatalf("corrida: %d %s", w.Code, w.Body)
+	}
+	var run engine.Run
+	json.Unmarshal(w.Body.Bytes(), &run)
+	if run.Summary.New == 0 || run.Summary.New != run.Summary.Total {
+		t.Fatalf("la primera corrida debería tener todos los casos nuevos: %+v", run.Summary)
+	}
+	url := "/api/programas/CTAS0020/corridas/" + run.ID
+
+	if w := do(t, h, "POST", url+"/aprobacion", map[string]any{"decision": "rechazado", "por": "Ana"}, nil); w.Code != 400 {
+		t.Fatalf("rechazar sin comentario debería fallar: %d", w.Code)
+	}
+	if w := do(t, h, "POST", url+"/aprobacion", map[string]any{"decision": "aprobado", "por": "Ana"}, nil); w.Code != 200 {
+		t.Fatalf("aprobar: %d %s", w.Code, w.Body)
+	}
+	if w := do(t, h, "GET", url+"/casos/C02", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "#IMPORTE") {
+		t.Fatalf("archivos del caso: %d %s", w.Code, w.Body)
+	}
+	if w := do(t, h, "GET", url+"/reporte.html", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "Ana") {
+		t.Fatalf("reporte: %d", w.Code)
+	}
+	if w := do(t, h, "GET", url+"/paquete.zip", nil, nil); w.Code != 200 || w.Body.Len() == 0 {
+		t.Fatalf("zip: %d", w.Code)
+	}
+
+	// Segunda corrida: todo igual a la línea base.
+	w = do(t, h, "POST", "/api/programas/CTAS0020/corridas", map[string]any{}, nil)
+	json.Unmarshal(w.Body.Bytes(), &run)
+	if run.Summary.Passed != run.Summary.Total {
+		t.Fatalf("la segunda corrida debería pasar entera: %+v", run.Summary)
+	}
+
+	// Caso manual nuevo: queda como M.., sin línea base.
+	c := map[string]any{"titulo": "Dos débitos", "que_prueba": "x", "tipo": "lote", "esperado": map[string]any{},
+		"work_files": map[string]any{"1": []map[string]string{{"#CUENTA": "1", "#TIPO": "D", "#IMPORTE": "5", "#FECHA": "20261201"}}}}
+	w = do(t, h, "POST", "/api/programas/CTAS0020/casos", c, nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"id":"M`) {
+		t.Fatalf("caso manual: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestUserHeader(t *testing.T) {
+	h := newServer(t, "X-Usuario")
+	upload(t, h, "CTAS0020.NSP", "CTAS020L.NSL")
+	w := do(t, h, "POST", "/api/programas/CTAS0020/corridas", map[string]any{"casos": []string{"C01"}}, nil)
+	var run engine.Run
+	json.Unmarshal(w.Body.Bytes(), &run)
+	url := "/api/programas/CTAS0020/corridas/" + run.ID + "/aprobacion"
+	if w := do(t, h, "POST", url, map[string]any{"decision": "aprobado", "por": "Otro"}, nil); w.Code != 401 {
+		t.Fatalf("sin header debería rechazar: %d", w.Code)
+	}
+	w = do(t, h, "POST", url, map[string]any{"decision": "aprobado", "por": "Otro"}, map[string]string{"X-Usuario": "ana@empresa"})
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"por":"ana@empresa"`) {
+		t.Fatalf("la identidad tiene que salir del header: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestBadNames(t *testing.T) {
+	h := newServer(t, "")
+	if w := do(t, h, "GET", "/api/programas/..%2F..%2Fetc", nil, nil); w.Code == 200 {
+		t.Fatalf("nombre inválido aceptado")
+	}
+	if w := do(t, h, "GET", "/api/programas/NOEXISTE/corridas/..%2Fx/reporte.html", nil, nil); w.Code == 200 {
+		t.Fatalf("corrida inválida aceptada")
+	}
+}

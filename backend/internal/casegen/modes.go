@@ -1,0 +1,354 @@
+package casegen
+
+import (
+	"fmt"
+	"strings"
+
+	"natural-testlab/internal/natural"
+)
+
+func (g *gen) add(c Case) { g.cases = append(g.cases, c) }
+
+// records arma los registros de cada work file de entrada a partir de los valores.
+func (g *gen) records(vals ...map[string]string) map[int][]map[string]string {
+	out := map[int][]map[string]string{}
+	for _, wf := range g.a.WorkFilesIn {
+		recs := []map[string]string{}
+		for _, v := range vals {
+			recs = append(recs, subset(v, wf.Fields))
+		}
+		out[wf.Number] = recs
+	}
+	return out
+}
+
+func (g *gen) batch() {
+	hasInput := len(g.a.WorkFilesIn) > 0
+	errs := g.errorTexts()
+	var variants []map[string]string
+
+	if !hasInput {
+		g.add(Case{
+			Title:         "Ejecución completa contra la base de prueba",
+			Purpose:       "El programa no lee work files: se ejecuta contra los datos de Adabas de prueba y se guarda la salida como línea base.",
+			Kind:          "nominal",
+			Preconditions: g.dbPreconditions(nil),
+			Expect:        Expect{NotTexts: errs, Notes: []string{"Revisar el listado contra los datos cargados en la base de prueba antes de aprobar."}},
+		})
+	} else {
+		g.add(Case{
+			Title:   "Archivo de entrada vacío",
+			Purpose: "Que el programa no cancele sin registros y que los totales salgan en cero.",
+			Kind:    "vacio",
+			WorkFiles: func() map[int][]map[string]string {
+				m := map[int][]map[string]string{}
+				for _, wf := range g.a.WorkFilesIn {
+					m[wf.Number] = []map[string]string{}
+				}
+				return m
+			}(),
+			Expect: Expect{NotTexts: errs, Notes: []string{"Contadores y totales en cero."}},
+		})
+		g.add(Case{
+			Title:         "Registro válido (camino normal)",
+			Purpose:       "Un registro que no dispara ninguna validación ni rama especial: " + describeValues(g.nominal),
+			Kind:          "nominal",
+			WorkFiles:     g.records(g.nominal),
+			Preconditions: g.dbPreconditions(g.nominal),
+			Expect:        Expect{NotTexts: errs},
+		})
+	}
+
+	for _, r := range g.inputRules() {
+		vs := g.trigger(r)
+		if len(vs) == 0 {
+			g.add(Case{Title: fmt.Sprintf("Regla %s (completar)", r.ID), Purpose: describe(r), Kind: "regla", RuleID: r.ID, Line: r.Line,
+				WorkFiles: g.records(g.nominal), Expect: g.expectFor(r),
+				Pending: "No se encontró automáticamente un valor que cumpla la condición: completá el registro a mano."})
+			continue
+		}
+		for _, v := range vs {
+			variants = append(variants, v)
+			g.add(Case{
+				Title:     fmt.Sprintf("%s: %s", ruleLabel(r), changedOr(g.nominal, v, fieldsOf(r))),
+				Purpose:   describe(r),
+				Kind:      "regla",
+				RuleID:    r.ID,
+				Line:      r.Line,
+				WorkFiles: g.records(v),
+				Expect:    g.expectFor(r),
+			})
+		}
+		if b, val := g.boundary(r); b != nil {
+			e := Expect{NotTexts: g.expectFor(r).Texts}
+			e.Notes = []string{fmt.Sprintf("Con %s = %s la regla %s NO se tiene que cumplir.", r.Comparisons[0].Field, val, r.ID)}
+			g.add(Case{
+				Title:     fmt.Sprintf("Límite de la regla %s: %s = %s", r.ID, r.Comparisons[0].Field, val),
+				Purpose:   "Valor límite: " + describe(r),
+				Kind:      "limite",
+				RuleID:    r.ID,
+				Line:      r.Line,
+				WorkFiles: g.records(b),
+				Expect:    e,
+			})
+		}
+	}
+
+	// reglas internas con TERMINATE: se arma un lote solo con registros que se rechazan
+	if hasInput {
+		var rejected []map[string]string
+		for _, v := range variants {
+			if g.firesError(v) {
+				rejected = append(rejected, v)
+			}
+		}
+		for _, r := range g.a.Rules {
+			if r.Source != "interno" || !hasEffect(r, "TERMINATE") || len(rejected) == 0 {
+				continue
+			}
+			e := g.expectFor(r)
+			rc := e.RC
+			e.RC = nil
+			e.Notes = append(e.Notes, fmt.Sprintf("Si la condición %q se cumple con este lote, el programa termina con TERMINATE %d. Confirmalo al aprobar.", r.Text, deref(rc)))
+			g.add(Case{
+				Title:     fmt.Sprintf("Lote con todos los registros rechazados (regla %s)", r.ID),
+				Purpose:   describe(r),
+				Kind:      "lote",
+				RuleID:    r.ID,
+				Line:      r.Line,
+				WorkFiles: g.records(rejected...),
+				Expect:    e,
+			})
+		}
+		if len(variants) > 0 {
+			all := append([]map[string]string{g.nominal}, variants...)
+			g.add(Case{
+				Title:     fmt.Sprintf("Lote completo (%d registros)", len(all)),
+				Purpose:   "Todos los registros juntos: totales, contadores y cortes de control con una mezcla de válidos y rechazados.",
+				Kind:      "lote",
+				WorkFiles: g.records(all...),
+				Expect:    Expect{Notes: []string{fmt.Sprintf("Leídos: %d. Verificar que aplicados + rechazados = leídos y los totales del listado.", len(all))}},
+			})
+		}
+	}
+	g.adabasRules(func(vals map[string]string) Case { return Case{WorkFiles: g.records(vals)} })
+}
+
+func (g *gen) online() {
+	sc := g.a.Screens[0]
+	exitKey := ""
+	for _, r := range g.a.Rules {
+		for _, c := range r.Comparisons {
+			if c.Field == "*PF-KEY" && hasEffect(r, "ESCAPE") {
+				exitKey = unquote(c.Value)
+			}
+		}
+	}
+	screen := func(vals map[string]string) []map[string]string {
+		s := subset(vals, sc.Fields)
+		s[KeyField] = "ENTER"
+		seq := []map[string]string{s}
+		if exitKey != "" {
+			seq = append(seq, map[string]string{KeyField: exitKey})
+		}
+		return seq
+	}
+	errs := g.errorTexts()
+	noteExit := []string{}
+	if exitKey == "" {
+		noteExit = append(noteExit, "No se encontró una tecla de salida (*PF-KEY): el caso termina cuando se acaban los datos de entrada.")
+	}
+
+	g.add(Case{
+		Title:         "Pantalla válida (camino normal)",
+		Purpose:       "Datos válidos en " + mapLabel(sc) + ": " + describeValues(subset(g.nominal, sc.Fields)),
+		Kind:          "nominal",
+		Screens:       screen(g.nominal),
+		Preconditions: g.dbPreconditions(g.nominal),
+		Expect:        Expect{NotTexts: errs, Notes: noteExit},
+	})
+	if exitKey != "" {
+		g.add(Case{
+			Title:   "Salir con " + exitKey,
+			Purpose: "Que " + exitKey + " termine el programa sin procesar nada.",
+			Kind:    "regla",
+			Screens: []map[string]string{{KeyField: exitKey}},
+			Expect:  Expect{NotTexts: errs},
+		})
+	}
+	for _, r := range g.inputRules() {
+		vs := g.trigger(r)
+		if len(vs) == 0 {
+			g.add(Case{Title: fmt.Sprintf("Regla %s (completar)", r.ID), Purpose: describe(r), Kind: "regla", RuleID: r.ID, Line: r.Line,
+				Screens: screen(g.nominal), Expect: g.expectFor(r),
+				Pending: "No se encontró automáticamente un valor que cumpla la condición: completá la pantalla a mano."})
+			continue
+		}
+		for _, v := range vs {
+			g.add(Case{
+				Title:         fmt.Sprintf("%s: %s", ruleLabel(r), changedOr(g.nominal, v, fieldsOf(r))),
+				Purpose:       describe(r),
+				Kind:          "regla",
+				RuleID:        r.ID,
+				Line:          r.Line,
+				Screens:       screen(v),
+				Preconditions: g.dbPreconditions(v),
+				Expect:        g.expectFor(r),
+			})
+		}
+		if b, val := g.boundary(r); b != nil {
+			g.add(Case{
+				Title:   fmt.Sprintf("Límite de la regla %s: %s = %s", r.ID, r.Comparisons[0].Field, val),
+				Purpose: "Valor límite: " + describe(r),
+				Kind:    "limite",
+				RuleID:  r.ID,
+				Line:    r.Line,
+				Screens: screen(b),
+				Expect:  Expect{NotTexts: g.expectFor(r).Texts, Notes: []string{fmt.Sprintf("Con %s = %s la regla %s NO se tiene que cumplir.", r.Comparisons[0].Field, val, r.ID)}},
+			})
+		}
+	}
+	g.adabasRules(func(vals map[string]string) Case { return Case{Screens: screen(vals)} })
+}
+
+func (g *gen) subprogram() {
+	params := func(vals map[string]string) map[string]string { return subset(vals, g.a.Parameters) }
+	note := "Se ejecuta con el programa conductor generado (CALLNAT con estos parámetros y escritura de los parámetros de salida)."
+	g.add(Case{Title: "Parámetros válidos (camino normal)", Purpose: describeValues(params(g.nominal)), Kind: "nominal",
+		Params: params(g.nominal), Preconditions: g.dbPreconditions(g.nominal), Expect: Expect{NotTexts: g.errorTexts(), Notes: []string{note}}})
+	for _, r := range g.inputRules() {
+		for _, v := range g.trigger(r) {
+			g.add(Case{Title: fmt.Sprintf("%s: %s", ruleLabel(r), changedOr(g.nominal, v, fieldsOf(r))), Purpose: describe(r), Kind: "regla",
+				RuleID: r.ID, Line: r.Line, Params: params(v), Expect: g.expectFor(r)})
+		}
+		if b, val := g.boundary(r); b != nil {
+			g.add(Case{Title: fmt.Sprintf("Límite de la regla %s: %s = %s", r.ID, r.Comparisons[0].Field, val), Purpose: "Valor límite: " + describe(r),
+				Kind: "limite", RuleID: r.ID, Line: r.Line, Params: params(b), Expect: Expect{NotTexts: g.expectFor(r).Texts}})
+		}
+	}
+	g.adabasRules(func(vals map[string]string) Case { return Case{Params: params(vals)} })
+}
+
+// adabasRules genera casos para las reglas que dependen de datos de Adabas: requieren preparar
+// la base de prueba, así que quedan con precondición (y pendientes si falta un dato).
+func (g *gen) adabasRules(build func(map[string]string) Case) {
+	for _, r := range g.a.Rules {
+		if r.Source != "adabas" {
+			continue
+		}
+		key, acc := g.lookupKey()
+		vals := copyMap(g.nominal)
+		c := build(vals)
+		c.Kind, c.RuleID, c.Line, c.Purpose, c.Expect = "precondicion", r.ID, r.Line, describe(r), g.expectFor(r)
+		switch {
+		case r.Kind == "NOREC" && key != "":
+			f := g.fields[key]
+			missing := "99999999"
+			if f != nil {
+				missing = maxValue(f)
+			}
+			vals[key] = missing
+			c = mergeCase(c, build(vals))
+			c.Title = fmt.Sprintf("Registro inexistente en %s (regla %s)", acc.DDM, r.ID)
+			c.Preconditions = []string{fmt.Sprintf("En %s NO debe existir %s = %s.", acc.DDM, acc.Descriptor, missing)}
+		default:
+			c.Title = fmt.Sprintf("Dato de Adabas: %s (regla %s)", r.Text, r.ID)
+			cond := strings.TrimPrefix(r.Text, "IF ")
+			if key != "" {
+				c.Pending = fmt.Sprintf("Completá %s con un valor que en la base de prueba tenga %s.", key, cond)
+				c.Preconditions = []string{fmt.Sprintf("En %s debe existir un registro con %s, y su %s cargado en el caso.", acc.DDM, cond, acc.Descriptor)}
+			} else {
+				c.Preconditions = []string{fmt.Sprintf("La base de prueba debe tener al menos un registro con %s.", cond)}
+			}
+		}
+		g.add(c)
+	}
+}
+
+func mergeCase(base, inputs Case) Case {
+	base.WorkFiles, base.Screens, base.Params = inputs.WorkFiles, inputs.Screens, inputs.Params
+	return base
+}
+
+// lookupKey devuelve el campo de entrada con el que se busca en Adabas (FIND ... WITH X = #CAMPO).
+func (g *gen) lookupKey() (string, natural.DBAccess) {
+	for _, acc := range g.a.Adabas {
+		v := strings.TrimSpace(acc.Value)
+		if g.inputs[v] {
+			return v, acc
+		}
+	}
+	return "", natural.DBAccess{}
+}
+
+func (g *gen) dbPreconditions(vals map[string]string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, acc := range g.a.Adabas {
+		if acc.DDM == "" || acc.Statement == "UPDATE" || acc.Statement == "STORE" || acc.Statement == "DELETE" {
+			continue
+		}
+		var p string
+		v := strings.TrimSpace(acc.Value)
+		if vals != nil && g.inputs[v] {
+			p = fmt.Sprintf("En %s debe existir %s = %s.", acc.DDM, acc.Descriptor, vals[v])
+		} else {
+			p = fmt.Sprintf("Datos de prueba en %s (%s %s).", acc.DDM, acc.Statement, strings.TrimSpace(acc.Descriptor+" "+acc.Value))
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func (g *gen) firesError(vals map[string]string) bool {
+	for _, r := range g.inputRules() {
+		if fires, ok := g.ruleFires(r, vals); ok && fires && isErrorEffect(r.Effects) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasEffect(r natural.Rule, prefix string) bool {
+	for _, e := range r.Effects {
+		if strings.HasPrefix(strings.TrimSpace(e), prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func ruleLabel(r natural.Rule) string {
+	if isErrorEffect(r.Effects) {
+		return "Validación " + r.ID
+	}
+	return "Regla " + r.ID
+}
+
+func mapLabel(s natural.Screen) string {
+	if s.Map != "" {
+		return "el mapa " + s.Map
+	}
+	return "la pantalla"
+}
+
+func describeValues(vals map[string]string) string {
+	return changed(map[string]string{}, vals)
+}
+
+func deref(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func fieldsOf(r natural.Rule) []string {
+	if r.DecideField != "" {
+		return []string{r.DecideField}
+	}
+	return ruleFields(r)
+}

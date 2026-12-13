@@ -1,0 +1,957 @@
+package natural
+
+import (
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Tipos de programa.
+const (
+	KindBatch      = "batch"
+	KindOnline     = "online"
+	KindSubprogram = "subprograma"
+)
+
+// Analysis es el resultado del análisis de un programa.
+type Analysis struct {
+	Program      string     `json:"programa"`
+	Kind         string     `json:"tipo"`
+	KindReason   string     `json:"tipo_motivo"`
+	Lines        int        `json:"lineas"`
+	Data         *DataDef   `json:"datos"`
+	WorkFilesIn  []WorkFile `json:"work_files_entrada"`
+	WorkFilesOut []WorkFile `json:"work_files_salida"`
+	Screens      []Screen   `json:"pantallas"`
+	Parameters   []string   `json:"parametros"`
+	Reports      []Report   `json:"reportes"`
+	Adabas       []DBAccess `json:"adabas"`
+	Calls        []Call     `json:"llamadas"`
+	Rules        []Rule     `json:"reglas"`
+	Warnings     []string   `json:"advertencias"`
+	Subroutines  []string   `json:"subrutinas,omitempty"`
+}
+
+// WorkFile es un READ/WRITE WORK FILE con los campos elementales del registro.
+type WorkFile struct {
+	Number int      `json:"numero"`
+	Fields []string `json:"campos"`
+	Bytes  int      `json:"lrecl"`
+	Line   int      `json:"linea"`
+}
+
+// Screen es un INPUT (con o sin mapa).
+type Screen struct {
+	Map    string   `json:"mapa,omitempty"`
+	Fields []string `json:"campos"`
+	Line   int      `json:"linea"`
+}
+
+// Report es un reporte (0 = CMPRINT, 1 = CMPRT01, ...).
+type Report struct {
+	Number int   `json:"numero"`
+	Lines  []int `json:"lineas"`
+}
+
+// DBAccess es un acceso a Adabas.
+type DBAccess struct {
+	Statement  string `json:"sentencia"` // READ, FIND, HISTOGRAM, GET, STORE, UPDATE, DELETE
+	View       string `json:"vista,omitempty"`
+	DDM        string `json:"ddm,omitempty"`
+	Descriptor string `json:"descriptor,omitempty"`
+	Value      string `json:"valor,omitempty"`
+	Line       int    `json:"linea"`
+}
+
+// Call es una llamada a otro objeto.
+type Call struct {
+	Kind string `json:"tipo"` // CALLNAT, FETCH, PERFORM, INCLUDE
+	Name string `json:"nombre"`
+	Line int    `json:"linea"`
+}
+
+// Comparison es una comparación simple dentro de una condición.
+type Comparison struct {
+	Field      string `json:"campo"`
+	Op         string `json:"op"` // =, !=, <, <=, >, >=, IS, MASK, THRU
+	Value      string `json:"valor,omitempty"`
+	ValueField string `json:"contra_campo,omitempty"`
+	Thru       string `json:"hasta,omitempty"`
+}
+
+// Rule es una decisión del programa con lo que pasa cuando se cumple.
+type Rule struct {
+	ID          string       `json:"id"`
+	Line        int          `json:"linea"`
+	Kind        string       `json:"tipo"` // IF, WHEN, VALUE, NONE, ACCEPT, REJECT, NOREC
+	Text        string       `json:"texto"`
+	Logic       string       `json:"logica,omitempty"` // AND / OR entre comparaciones
+	Comparisons []Comparison `json:"comparaciones"`
+	Effects     []string     `json:"efectos"`
+	Source      string       `json:"sobre"` // entrada | adabas | interno
+	DecideField string       `json:"campo_decide,omitempty"`
+	Values      []string     `json:"valores_decide,omitempty"` // en NONE: los VALUE anteriores
+	Parent      string       `json:"dentro_de,omitempty"`      // regla que la contiene (hay que cumplirla para llegar)
+	start, end  int
+}
+
+type srcLine struct {
+	N    int
+	Text string // sin comentarios; en mayúsculas fuera de los literales
+}
+
+var seqNumRe = regexp.MustCompile(`^\d{4}\s`)
+
+// splitLines quita comentarios y numeración, y pasa a mayúsculas fuera de los literales.
+func splitLines(src string) []srcLine {
+	var out []srcLine
+	for i, raw := range strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n") {
+		line := strings.TrimRight(raw, " \t\r")
+		if seqNumRe.MatchString(line) {
+			line = line[5:]
+		}
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(line, "*") || strings.HasPrefix(t, "/*") || strings.HasPrefix(t, "**") {
+			continue
+		}
+		out = append(out, srcLine{N: i + 1, Text: upperCode(stripComment(line))})
+	}
+	return out
+}
+
+func stripComment(s string) string {
+	quote := byte(0)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '/' && i+1 < len(s) && s[i+1] == '*':
+			return s[:i]
+		}
+	}
+	return s
+}
+
+func upperCode(s string) string {
+	var b strings.Builder
+	quote := rune(0)
+	for _, c := range s {
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+			b.WriteRune(c)
+		case c == '\'' || c == '"':
+			quote = c
+			b.WriteRune(c)
+		default:
+			b.WriteString(strings.ToUpper(string(c)))
+		}
+	}
+	return b.String()
+}
+
+// tokenize separa literales, paréntesis, operadores y palabras.
+func tokenize(s string) []string {
+	var toks []string
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		switch {
+		case c == ' ' || c == '\t' || c == ',' || c == ';':
+			i++
+		case c == '\'' || c == '"':
+			j := i + 1
+			for j < len(s) && s[j] != c {
+				j++
+			}
+			toks = append(toks, s[i:min(j+1, len(s))])
+			i = j + 1
+		case c == '(' || c == ')' || c == '/':
+			toks = append(toks, string(c))
+			i++
+		case c == '<' || c == '>' || c == '=' || c == '^':
+			if i+1 < len(s) && (s[i+1] == '=' || (c == '<' && s[i+1] == '>')) {
+				toks = append(toks, s[i:i+2])
+				i += 2
+			} else {
+				toks = append(toks, string(c))
+				i++
+			}
+		default:
+			j := i
+			for j < len(s) && !strings.ContainsRune(" \t,;'\"()<>=^/", rune(s[j])) {
+				j++
+			}
+			toks = append(toks, s[i:j])
+			i = j
+		}
+	}
+	return toks
+}
+
+// Palabras con las que empieza una sentencia: sirven para unir las líneas de continuación.
+var stmtKeywords = toSet(`ACCEPT ADD ASSIGN AT BACKOUT BEFORE CALL CALLNAT CLOSE COMPRESS COMPUTE DECIDE DEFINE
+DELETE DISPLAY DIVIDE DO DOEND EJECT ELSE END END-ALL END-BEFORE END-BREAK END-DECIDE END-ENDDATA END-ENDFILE
+END-ENDPAGE END-ERROR END-FIND END-FOR END-HISTOGRAM END-IF END-NOREC END-PARSE END-READ END-REPEAT END-RESULT
+END-SORT END-START END-SUBROUTINE END-TOPPAGE END-WORK ESCAPE EXAMINE EXPAND FETCH FIND FOR FORMAT GET HISTOGRAM IF
+IGNORE INCLUDE INPUT LIMIT MOVE MULTIPLY NEWPAGE NONE OBTAIN ON PASSW PERFORM PRINT PROCESS READ REDEFINE
+REDUCE REINPUT REJECT RELEASE REPEAT RESET RESIZE RETRY RUN SELECT SEPARATE SET SKIP SORT STACK STOP STORE
+SUBTRACT SUSPEND TERMINATE UNTIL UPDATE VALUE WHEN WHILE WRITE`)
+
+func toSet(s string) map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields(s) {
+		m[w] = true
+	}
+	return m
+}
+
+type stmt struct {
+	Line int
+	Toks []string
+	Text string
+}
+
+func (s stmt) kw(i int) string {
+	if i < len(s.Toks) {
+		return s.Toks[i]
+	}
+	return ""
+}
+
+var labelRe = regexp.MustCompile(`^[A-Z0-9#]+\.$`)
+
+// statements une las líneas en sentencias lógicas.
+func statements(lines []srcLine) []stmt {
+	var out []stmt
+	for _, l := range lines {
+		toks := tokenize(l.Text)
+		if len(toks) == 0 {
+			continue
+		}
+		if labelRe.MatchString(toks[0]) && len(toks) > 1 { // R1. READ ...
+			toks = toks[1:]
+		}
+		if stmtKeywords[toks[0]] || len(out) == 0 {
+			out = append(out, stmt{Line: l.N, Toks: toks, Text: strings.TrimSpace(l.Text)})
+			continue
+		}
+		last := &out[len(out)-1]
+		last.Toks = append(last.Toks, toks...)
+		last.Text += " " + strings.TrimSpace(l.Text)
+	}
+	// Una sentencia puede traer otra en la misma línea: "IF #A = 1 ESCAPE TOP".
+	// Se parten solo los casos de condición seguida de una acción.
+	var res []stmt
+	for _, s := range out {
+		if (s.kw(0) == "IF" || s.kw(0) == "WHEN") && len(s.Toks) > 2 {
+			if cut := actionStart(s.Toks[1:]); cut > 0 {
+				res = append(res, stmt{Line: s.Line, Toks: s.Toks[:cut+1], Text: s.Text})
+				res = append(res, stmt{Line: s.Line, Toks: s.Toks[cut+1:], Text: strings.Join(s.Toks[cut+1:], " ")})
+				continue
+			}
+		}
+		res = append(res, s)
+	}
+	return res
+}
+
+var actionKeywords = toSet(`ADD ASSIGN CALLNAT COMPRESS COMPUTE DISPLAY ESCAPE FETCH IGNORE INPUT MOVE PERFORM PRINT
+REINPUT RESET STOP STORE SUBTRACT TERMINATE UPDATE WRITE DO`)
+
+// actionStart devuelve la posición donde empieza una acción dentro de una condición, o -1.
+func actionStart(toks []string) int {
+	for i, t := range toks {
+		if i > 0 && actionKeywords[t] && !isOperator(toks[i-1]) {
+			return i
+		}
+	}
+	return -1
+}
+
+// Analyze analiza el fuente de un programa. name es el nombre del archivo (la extensión ayuda a
+// saber el tipo); load resuelve las data areas.
+func Analyze(name, src string, load AreaLoader) *Analysis {
+	if load == nil {
+		load = func(string) string { return "" }
+	}
+	base := strings.ToUpper(filepath.Base(name))
+	ext := filepath.Ext(base)
+	a := &Analysis{Program: strings.TrimSuffix(base, ext), Data: &DataDef{}}
+	lines := splitLines(src)
+	a.Lines = strings.Count(src, "\n") + 1
+
+	// DEFINE DATA ... END-DEFINE
+	var dd, body []srcLine
+	inDD := false
+	for _, l := range lines {
+		up := strings.TrimSpace(l.Text)
+		switch {
+		case strings.HasPrefix(up, "DEFINE DATA"):
+			inDD = true
+			dd = append(dd, l)
+		case inDD && strings.HasPrefix(up, "END-DEFINE"):
+			inDD = false
+		case inDD:
+			dd = append(dd, l)
+		default:
+			body = append(body, l)
+		}
+	}
+	parseDefineData(dd, load, a.Data, 0)
+	for _, m := range a.Data.Missing {
+		a.Warnings = append(a.Warnings, fmt.Sprintf("No se cargó la data area %s: sus campos no se conocen. Subila junto al programa.", m))
+	}
+	a.Warnings = append(a.Warnings, a.Data.Warnings...)
+
+	sts := statements(body)
+	subEffects := subroutineEffects(sts)
+	for name := range subEffects {
+		a.Subroutines = append(a.Subroutines, name)
+	}
+	sortStrings(a.Subroutines)
+
+	reports := map[int][]int{}
+	decideField := ""
+	var decideValues []string
+	ruleN := 0
+	curStmt := 0
+	newRule := func(r Rule) {
+		r.start = curStmt
+		_, r.end = blockRange(sts, curStmt)
+		ruleN++
+		r.ID = fmt.Sprintf("R%d", ruleN)
+		a.Rules = append(a.Rules, r)
+	}
+
+	for i, s := range sts {
+		curStmt = i
+		k := s.kw(0)
+		switch {
+		case k == "READ" && s.kw(1) == "WORK":
+			wf := a.workFile(s, 2)
+			a.WorkFilesIn = append(a.WorkFilesIn, wf)
+		case k == "WRITE" && s.kw(1) == "WORK":
+			a.WorkFilesOut = append(a.WorkFilesOut, a.workFile(s, 2))
+		case k == "INPUT":
+			a.Screens = append(a.Screens, a.screen(s))
+		case k == "WRITE" || k == "DISPLAY" || k == "PRINT":
+			n := 0
+			if s.kw(1) == "(" {
+				if v, err := strconv.Atoi(s.kw(2)); err == nil {
+					n = v
+				}
+			}
+			reports[n] = append(reports[n], s.Line)
+		case k == "READ" || k == "FIND" || k == "HISTOGRAM" || k == "GET" || k == "STORE":
+			if acc, ok := a.dbAccess(s); ok {
+				a.Adabas = append(a.Adabas, acc)
+			}
+		case k == "UPDATE" || k == "DELETE":
+			a.Adabas = append(a.Adabas, DBAccess{Statement: k, Line: s.Line})
+		case k == "CALLNAT" || k == "FETCH":
+			name := s.kw(1)
+			if name == "RETURN" || name == "REPEAT" {
+				name = s.kw(2)
+			}
+			a.Calls = append(a.Calls, Call{Kind: k, Name: strings.Trim(name, `'"`), Line: s.Line})
+		case k == "PERFORM":
+			a.Calls = append(a.Calls, Call{Kind: k, Name: s.kw(1), Line: s.Line})
+		case k == "INCLUDE":
+			a.Calls = append(a.Calls, Call{Kind: k, Name: s.kw(1), Line: s.Line})
+		}
+
+		// Reglas
+		switch {
+		case k == "IF" && s.kw(1) == "NO" && s.kw(2) == "RECORDS":
+			newRule(Rule{Line: s.Line, Kind: "NOREC", Text: "IF NO RECORDS FOUND", Effects: blockEffects(sts, i, subEffects), Source: "adabas"})
+		case k == "IF" || k == "WHEN" || (k == "ACCEPT" || k == "REJECT") && s.kw(1) == "IF":
+			start := 1
+			if k == "ACCEPT" || k == "REJECT" {
+				start = 2
+			}
+			if k == "WHEN" && (s.kw(1) == "NONE" || s.kw(1) == "ANY" || s.kw(1) == "ALL") {
+				break
+			}
+			cond := s.Toks[start:]
+			comps, logic := parseCondition(cond, a.Data)
+			r := Rule{Line: s.Line, Kind: k, Text: strings.Join(append([]string{k}, s.Toks[1:]...), " "), Comparisons: comps, Logic: logic}
+			if k == "ACCEPT" || k == "REJECT" {
+				r.Effects = []string{k + " (el registro " + map[string]string{"ACCEPT": "se procesa", "REJECT": "se descarta"}[k] + ")"}
+			} else {
+				r.Effects = blockEffects(sts, i, subEffects)
+			}
+			newRule(r)
+		case k == "DECIDE" && s.kw(1) == "ON":
+			decideField, decideValues = "", nil
+			for j, t := range s.Toks {
+				if t == "OF" && j+1 < len(s.Toks) {
+					decideField = s.Toks[j+1]
+				}
+			}
+		case k == "VALUE" && decideField != "":
+			vals := literals(s.Toks[1:])
+			decideValues = append(decideValues, vals...)
+			var comps []Comparison
+			for _, v := range vals {
+				comps = append(comps, Comparison{Field: decideField, Op: "=", Value: v})
+			}
+			newRule(Rule{Line: s.Line, Kind: "VALUE", Text: "DECIDE ON " + decideField + " VALUE " + strings.Join(vals, ", "),
+				Comparisons: comps, Logic: "OR", Effects: blockEffects(sts, i, subEffects), DecideField: decideField})
+		case k == "NONE" && decideField != "":
+			newRule(Rule{Line: s.Line, Kind: "NONE", Text: "DECIDE ON " + decideField + " NONE (ningún VALUE)",
+				Effects: blockEffects(sts, i, subEffects), DecideField: decideField, Values: append([]string(nil), decideValues...)})
+		case k == "END-DECIDE":
+			decideField, decideValues = "", nil
+		}
+	}
+
+	// Regla padre: la rama más interna que contiene a la regla.
+	for i := range a.Rules {
+		best := -1
+		for j := range a.Rules {
+			p := a.Rules[j]
+			if i == j || p.Kind == "ACCEPT" || p.Kind == "REJECT" {
+				continue
+			}
+			if p.start < a.Rules[i].start && a.Rules[i].start < p.end && (best < 0 || p.start > a.Rules[best].start) {
+				best = j
+			}
+		}
+		if best >= 0 {
+			a.Rules[i].Parent = a.Rules[best].ID
+		}
+	}
+
+	for n, ls := range reports {
+		a.Reports = append(a.Reports, Report{Number: n, Lines: ls})
+	}
+	sortReports(a.Reports)
+	a.Parameters = a.parameterFields()
+	a.classify(ext)
+	a.markSources()
+	if a.WorkFilesIn == nil {
+		a.WorkFilesIn = []WorkFile{}
+	}
+	ensureSlices(a)
+	return a
+}
+
+func ensureSlices(a *Analysis) {
+	if a.WorkFilesOut == nil {
+		a.WorkFilesOut = []WorkFile{}
+	}
+	if a.Screens == nil {
+		a.Screens = []Screen{}
+	}
+	if a.Parameters == nil {
+		a.Parameters = []string{}
+	}
+	if a.Reports == nil {
+		a.Reports = []Report{}
+	}
+	if a.Adabas == nil {
+		a.Adabas = []DBAccess{}
+	}
+	if a.Calls == nil {
+		a.Calls = []Call{}
+	}
+	if a.Rules == nil {
+		a.Rules = []Rule{}
+	}
+	if a.Warnings == nil {
+		a.Warnings = []string{}
+	}
+}
+
+// workFile lee "READ WORK FILE n [ONCE] campos..." desde el token from (después de WORK).
+func (a *Analysis) workFile(s stmt, from int) WorkFile {
+	wf := WorkFile{Line: s.Line}
+	i := from
+	if s.kw(i) == "FILE" {
+		i++
+	}
+	wf.Number, _ = strconv.Atoi(s.kw(i))
+	i++
+	for ; i < len(s.Toks); i++ {
+		t := s.Toks[i]
+		if t == "ONCE" || t == "RECORD" || t == "VARIABLE" || t == "COMMAND" {
+			continue
+		}
+		if t == "(" { // subíndice o atributos: saltear
+			depth := 0
+			for ; i < len(s.Toks); i++ {
+				if s.Toks[i] == "(" {
+					depth++
+				} else if s.Toks[i] == ")" {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+			}
+			continue
+		}
+		f := a.Data.Lookup(t)
+		if f == nil {
+			if !strings.HasPrefix(t, "'") && t != "AT" && t != "END" {
+				a.Warnings = append(a.Warnings, fmt.Sprintf("línea %d: el campo %s del work file %d no está en el DEFINE DATA", s.Line, t, wf.Number))
+			}
+			continue
+		}
+		for _, e := range f.Elementary() {
+			wf.Fields = append(wf.Fields, e.Name)
+			wf.Bytes += e.Bytes() * max(1, e.Occurs)
+			if e.Dynamic {
+				a.Warnings = append(a.Warnings, fmt.Sprintf("línea %d: %s es DYNAMIC: el largo del registro no se puede calcular", s.Line, e.Name))
+			}
+		}
+	}
+	return wf
+}
+
+func (a *Analysis) screen(s stmt) Screen {
+	sc := Screen{Line: s.Line}
+	toks := s.Toks[1:]
+	for i := 0; i < len(toks); i++ {
+		t := toks[i]
+		switch {
+		case t == "USING" && i+2 < len(toks) && toks[i+1] == "MAP":
+			sc.Map = strings.Trim(toks[i+2], `'"`)
+			i += 2
+		case t == "(":
+			for i < len(toks) && toks[i] != ")" {
+				i++
+			}
+		case t == "MARK" || t == "WINDOW" || t == "ALARM":
+			i++ // MARK *#CAMPO / WINDOW 'X'
+		default:
+			if f := a.Data.Lookup(t); f != nil {
+				for _, e := range f.Elementary() {
+					sc.Fields = append(sc.Fields, e.Name)
+				}
+			}
+		}
+	}
+	if sc.Map != "" && len(sc.Fields) == 0 {
+		a.Warnings = append(a.Warnings, fmt.Sprintf("línea %d: INPUT USING MAP '%s' sin lista de campos: completá los campos del mapa en los casos", s.Line, sc.Map))
+	}
+	return sc
+}
+
+func (a *Analysis) dbAccess(s stmt) (DBAccess, bool) {
+	acc := DBAccess{Statement: s.kw(0), Line: s.Line}
+	i := 1
+	if s.kw(i) == "(" { // READ (10) ...
+		for i < len(s.Toks) && s.Toks[i] != ")" {
+			i++
+		}
+		i++
+	}
+	for _, skip := range []string{"MULTI-FETCH", "PHYSICAL", "LOGICAL", "FIRST", "UNIQUE", "NUMBER", "IN", "FILE"} {
+		if s.kw(i) == skip {
+			i++
+		}
+	}
+	view := s.kw(i)
+	f := a.Data.Lookup(view)
+	if f == nil || f.DDM == "" {
+		if acc.Statement == "READ" { // READ sin vista conocida (p. ej. READ WORK ya se trató)
+			return acc, false
+		}
+	} else {
+		acc.View, acc.DDM = f.Name, f.DDM
+	}
+	for j := i + 1; j < len(s.Toks); j++ {
+		switch s.Toks[j] {
+		case "WITH", "BY", "DESCRIPTOR":
+			if j+1 < len(s.Toks) && acc.Descriptor == "" {
+				acc.Descriptor = s.Toks[j+1]
+			}
+		case "=", "EQ", "FROM", "STARTING":
+			if acc.Descriptor != "" && acc.Value == "" {
+				k := j + 1
+				if s.kw(k) == "FROM" {
+					k++
+				}
+				acc.Value = strings.Join(s.Toks[k:min(len(s.Toks), k+3)], " ")
+				acc.Value = cutAt(acc.Value, " THRU", " ENDING", " WHERE", " SORTED")
+			}
+		}
+	}
+	if acc.Statement == "GET" {
+		acc.Descriptor = "ISN"
+		acc.Value = s.kw(i + 1)
+	}
+	return acc, true
+}
+
+func cutAt(s string, seps ...string) string {
+	for _, sep := range seps {
+		if i := strings.Index(s, sep); i >= 0 {
+			s = s[:i]
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+func (a *Analysis) parameterFields() []string {
+	var out []string
+	for _, r := range a.Data.Roots {
+		if r.Section == "PARAMETER" {
+			for _, e := range r.Elementary() {
+				out = append(out, e.Name)
+			}
+		}
+	}
+	return out
+}
+
+func (a *Analysis) classify(ext string) {
+	switch {
+	case ext == ".NSN":
+		a.Kind, a.KindReason = KindSubprogram, "subprograma (.NSN): se prueba con sus parámetros"
+	case len(a.Screens) > 0:
+		a.Kind, a.KindReason = KindOnline, fmt.Sprintf("tiene %d INPUT: se prueba alimentando las pantallas", len(a.Screens))
+	case len(a.Parameters) > 0 && len(a.WorkFilesIn) == 0:
+		a.Kind, a.KindReason = KindSubprogram, "tiene PARAMETER y no lee work files: se prueba con sus parámetros"
+	default:
+		a.Kind = KindBatch
+		a.KindReason = "no tiene INPUT: se prueba como batch"
+		if len(a.WorkFilesIn) > 0 {
+			a.KindReason = fmt.Sprintf("lee %d work file(s) y no tiene INPUT", len(a.WorkFilesIn))
+		}
+	}
+}
+
+// InputFields devuelve los campos que el caso de prueba controla: work files leídos, pantallas y parámetros.
+func (a *Analysis) InputFields() map[string]bool {
+	m := map[string]bool{}
+	for _, wf := range a.WorkFilesIn {
+		for _, f := range wf.Fields {
+			m[f] = true
+		}
+	}
+	for _, sc := range a.Screens {
+		for _, f := range sc.Fields {
+			m[f] = true
+		}
+	}
+	for _, p := range a.Parameters {
+		m[p] = true
+	}
+	return m
+}
+
+func (a *Analysis) markSources() {
+	inputs := a.InputFields()
+	for i := range a.Rules {
+		r := &a.Rules[i]
+		if r.Source != "" {
+			continue
+		}
+		r.Source = "interno"
+		fields := []string{r.DecideField}
+		for _, c := range r.Comparisons {
+			fields = append(fields, c.Field)
+		}
+		for _, f := range fields {
+			if f == "" {
+				continue
+			}
+			if inputs[f] {
+				r.Source = "entrada"
+				break
+			}
+			if fd := a.Data.Lookup(f); fd != nil && fd.View != "" {
+				r.Source = "adabas"
+			}
+		}
+		if r.Comparisons == nil {
+			r.Comparisons = []Comparison{}
+		}
+		if r.Effects == nil {
+			r.Effects = []string{}
+		}
+	}
+}
+
+// --- condiciones ---
+
+var opMap = map[string]string{
+	"=": "=", "EQ": "=", "EQUAL": "=",
+	"NE": "!=", "<>": "!=", "^=": "!=", "NOT=": "!=",
+	"<": "<", "LT": "<", "LESS": "<",
+	"<=": "<=", "LE": "<=",
+	">": ">", "GT": ">", "GREATER": ">",
+	">=": ">=", "GE": ">=",
+}
+
+func isOperator(t string) bool { _, ok := opMap[t]; return ok }
+
+// parseCondition reconoce comparaciones "campo op valor" unidas por AND/OR, incluida la forma
+// abreviada de Natural: #A = 'X' OR = 'Y'.
+func parseCondition(toks []string, d *DataDef) ([]Comparison, string) {
+	var comps []Comparison
+	logic := ""
+	lastField := ""
+	for i := 0; i < len(toks); i++ {
+		t := toks[i]
+		if t == "AND" || t == "OR" {
+			if logic == "" {
+				logic = t
+			} else if logic != t {
+				logic = "MIXTA"
+			}
+			continue
+		}
+		if t == "(" || t == ")" || t == "NOT" {
+			continue
+		}
+		field := ""
+		j := i
+		if isOperator(t) || t == "IS" {
+			field = lastField // forma abreviada
+		} else if isFieldToken(t, d) {
+			field = t
+			j = i + 1
+			if j < len(toks) && toks[j] == "(" && !strings.HasPrefix(toks[min(j+1, len(toks)-1)], "N") { // subíndice
+				for j < len(toks) && toks[j] != ")" {
+					j++
+				}
+				j++
+			}
+		} else {
+			continue
+		}
+		if field == "" || j >= len(toks) {
+			continue
+		}
+		op := toks[j]
+		neg := false
+		if op == "NOT" && j+1 < len(toks) {
+			neg, j = true, j+1
+			op = toks[j]
+		}
+		switch {
+		case op == "IS" && j+2 < len(toks) && toks[j+1] == "(":
+			c := Comparison{Field: field, Op: "IS", Value: toks[j+2]}
+			if neg {
+				c.Op = "IS NOT"
+			}
+			comps = append(comps, c)
+			lastField = field
+			i = j + 3
+		case isOperator(op):
+			o := opMap[op]
+			k := j + 1
+			for k < len(toks) && (toks[k] == "TO" || toks[k] == "THAN") {
+				k++
+			}
+			if k >= len(toks) {
+				i = k
+				continue
+			}
+			if neg && o == "=" {
+				o = "!="
+			}
+			c := Comparison{Field: field, Op: o}
+			if toks[k] == "MASK" && k+2 < len(toks) {
+				c.Op, c.Value = "MASK", toks[k+2]
+				if neg || o == "!=" {
+					c.Op = "NOT MASK"
+				}
+				for k < len(toks) && toks[k] != ")" {
+					k++
+				}
+			} else if isFieldToken(toks[k], d) {
+				c.ValueField = toks[k]
+			} else {
+				c.Value = toks[k]
+			}
+			if k+2 < len(toks) && toks[k+1] == "THRU" {
+				c.Op, c.Thru = "THRU", toks[k+2]
+				k += 2
+			}
+			comps = append(comps, c)
+			lastField = field
+			i = k
+		default:
+			lastField = field
+		}
+	}
+	return comps, logic
+}
+
+func isFieldToken(t string, d *DataDef) bool {
+	if strings.HasPrefix(t, "*") { // *PF-KEY, *COUNTER...
+		return t == "*PF-KEY"
+	}
+	return d.Lookup(t) != nil
+}
+
+func literals(toks []string) []string {
+	var out []string
+	for _, t := range toks {
+		if strings.HasPrefix(t, "'") || strings.HasPrefix(t, `"`) || isNumber(t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func isNumber(s string) bool {
+	_, err := strconv.ParseFloat(strings.Replace(s, ",", ".", 1), 64)
+	return err == nil
+}
+
+// --- efectos de un bloque ---
+
+var blockOpen = toSet("IF DECIDE FOR REPEAT FIND READ HISTOGRAM SORT")
+var blockClose = toSet("END-IF END-DECIDE END-FOR END-REPEAT END-FIND END-READ END-HISTOGRAM END-SORT END-NOREC END-WORK")
+
+// blockEffects junta lo que pasa en el bloque que abre la sentencia i (hasta ELSE/END-IF, o hasta el
+// próximo WHEN/VALUE/NONE de un DECIDE).
+func blockEffects(sts []stmt, i int, subs map[string][]string) []string {
+	end, _ := blockRange(sts, i)
+	var out []string
+	depth := 0
+	for j := i + 1; j < end; j++ {
+		k := sts[j].kw(0)
+		if blockClose[k] {
+			depth--
+			continue
+		}
+		if depth == 0 {
+			out = append(out, effect(sts[j], subs)...)
+		}
+		if blockOpen[k] {
+			depth++
+		}
+	}
+	return out
+}
+
+// blockRange devuelve el índice de la primera sentencia fuera de la rama que abre la sentencia i
+// (ELSE, END-IF, el próximo VALUE/WHEN...). Las reglas entre i y ese índice solo se alcanzan si
+// la regla i se cumple. Se devuelve dos veces por comodidad de los llamadores.
+func blockRange(sts []stmt, i int) (int, int) {
+	depth := 0
+	first := sts[i].kw(0)
+	for j := i + 1; j < len(sts); j++ {
+		k := sts[j].kw(0)
+		if depth == 0 {
+			if first == "IF" && (k == "ELSE" || k == "END-IF" || k == "END-NOREC") {
+				return j, j
+			}
+			if (first == "WHEN" || first == "VALUE" || first == "NONE") && (k == "WHEN" || k == "VALUE" || k == "NONE" || k == "END-DECIDE") {
+				return j, j
+			}
+		}
+		if blockOpen[k] {
+			depth++
+		}
+		if blockClose[k] {
+			depth--
+			if depth < 0 {
+				return j, j
+			}
+		}
+	}
+	return len(sts), len(sts)
+}
+
+func effect(s stmt, subs map[string][]string) []string {
+	k := s.kw(0)
+	switch {
+	case k == "REINPUT":
+		msg := ""
+		for _, t := range s.Toks[1:] {
+			if strings.HasPrefix(t, "'") || strings.HasPrefix(t, `"`) {
+				msg = t
+				break
+			}
+		}
+		return []string{"REINPUT " + msg}
+	case k == "TERMINATE":
+		return []string{strings.TrimSpace("TERMINATE " + s.kw(1))}
+	case k == "ESCAPE" || k == "STOP":
+		return []string{strings.Join(s.Toks[:min(2, len(s.Toks))], " ")}
+	case k == "WRITE" && s.kw(1) == "WORK":
+		return []string{fmt.Sprintf("WRITE WORK FILE %s", s.kw(3))}
+	case k == "WRITE" || k == "DISPLAY" || k == "PRINT":
+		var lit []string
+		for _, t := range s.Toks {
+			if strings.HasPrefix(t, "'") {
+				lit = append(lit, t)
+			}
+		}
+		txt := k
+		if s.kw(1) == "(" {
+			txt += " (" + s.kw(2) + ")"
+		}
+		if len(lit) > 0 && strings.HasPrefix(lit[0], "'") {
+			txt += " " + lit[0]
+		}
+		return []string{txt}
+	case k == "MOVE" && len(s.Toks) >= 4 && strings.HasPrefix(s.kw(1), "'"):
+		return []string{fmt.Sprintf("MOVE %s TO %s", s.kw(1), s.kw(3))}
+	case k == "PERFORM":
+		out := []string{"PERFORM " + s.kw(1)}
+		for _, e := range subs[s.kw(1)] {
+			out = append(out, "  → "+e)
+		}
+		return out
+	case k == "CALLNAT" || k == "FETCH":
+		return []string{k + " " + s.kw(1)}
+	case k == "STORE" || k == "UPDATE" || k == "DELETE":
+		return []string{k + " (Adabas)"}
+	case k == "END" && s.kw(1) == "TRANSACTION":
+		return []string{"END TRANSACTION"}
+	}
+	return nil
+}
+
+func subroutineEffects(sts []stmt) map[string][]string {
+	m := map[string][]string{}
+	cur := ""
+	for _, s := range sts {
+		switch {
+		case s.kw(0) == "DEFINE" && s.kw(1) == "SUBROUTINE":
+			cur = s.kw(2)
+			m[cur] = nil
+		case s.kw(0) == "END-SUBROUTINE" || s.kw(0) == "RETURN" && cur != "":
+			cur = ""
+		case cur != "":
+			if s.kw(0) != "PERFORM" { // sin recursión
+				m[cur] = append(m[cur], effect(s, nil)...)
+			}
+		}
+	}
+	return m
+}
+
+func sortStrings(s []string) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j] < s[j-1]; j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
+}
+
+func sortReports(r []Report) {
+	for i := 1; i < len(r); i++ {
+		for j := i; j > 0 && r[j].Number < r[j-1].Number; j-- {
+			r[j], r[j-1] = r[j-1], r[j]
+		}
+	}
+}

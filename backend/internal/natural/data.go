@@ -1,0 +1,292 @@
+// Package natural analiza fuentes Natural (Software AG): el DEFINE DATA, las entradas y salidas
+// (work files, INPUT, reportes, Adabas) y las reglas (IF, DECIDE, ACCEPT/REJECT) con sus consecuencias.
+//
+// No es un compilador: reconoce lo que hace falta para generar y ejecutar casos de prueba,
+// y avisa lo que no pudo resolver (por ejemplo, una data area que no se cargó).
+package natural
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Field es un campo del DEFINE DATA. Los grupos no tienen formato y su largo es la suma de los hijos.
+type Field struct {
+	Level    int      `json:"nivel"`
+	Name     string   `json:"nombre"`
+	Format   string   `json:"formato,omitempty"` // A, N, P, I, B, D, T, L, F, C ("" = grupo o vista)
+	Length   int      `json:"largo,omitempty"`   // A10 → 10, N7.2 → 7 (enteros), I4 → 4
+	Decimals int      `json:"decimales,omitempty"`
+	Dynamic  bool     `json:"dinamico,omitempty"`
+	Occurs   int      `json:"ocurrencias,omitempty"` // (A10/1:5) → 5
+	View     string   `json:"vista,omitempty"`       // si es campo de una vista: nombre de la vista
+	DDM      string   `json:"ddm,omitempty"`         // en la vista misma: el DDM
+	Section  string   `json:"seccion"`               // LOCAL, PARAMETER, GLOBAL
+	Source   string   `json:"origen,omitempty"`      // data area de donde vino (LOCAL USING X)
+	Children []*Field `json:"hijos,omitempty"`
+	Redefine bool     `json:"redefine,omitempty"`
+}
+
+// IsGroup dice si el campo es un grupo (o una vista).
+func (f *Field) IsGroup() bool { return f.Format == "" }
+
+// Bytes es el largo en bytes del campo (en un work file), por ocurrencia.
+func (f *Field) Bytes() int {
+	if f.IsGroup() {
+		n := 0
+		for _, c := range f.Children {
+			if !c.Redefine {
+				n += c.Bytes() * max(1, c.Occurs)
+			}
+		}
+		return n
+	}
+	digits := f.Length + f.Decimals
+	switch f.Format {
+	case "A", "B", "I", "F", "C":
+		return f.Length
+	case "N":
+		return digits
+	case "P":
+		return digits/2 + 1
+	case "D":
+		return 4 // P6
+	case "T":
+		return 7 // P12 (décimas de segundo)
+	case "L":
+		return 1
+	}
+	return f.Length
+}
+
+// FormatString devuelve el formato como se escribe en Natural: A10, N7.2, P11.2, D.
+func (f *Field) FormatString() string {
+	switch {
+	case f.IsGroup():
+		return ""
+	case f.Dynamic:
+		return f.Format + " DYNAMIC"
+	case f.Format == "D" || f.Format == "T" || f.Format == "L" || f.Format == "C":
+		return f.Format
+	case f.Decimals > 0:
+		return fmt.Sprintf("%s%d.%d", f.Format, f.Length, f.Decimals)
+	default:
+		return fmt.Sprintf("%s%d", f.Format, f.Length)
+	}
+}
+
+// Elementary devuelve los campos elementales del grupo (o el campo mismo), en orden, sin REDEFINE.
+func (f *Field) Elementary() []*Field {
+	if !f.IsGroup() {
+		return []*Field{f}
+	}
+	var out []*Field
+	for _, c := range f.Children {
+		if c.Redefine {
+			continue
+		}
+		out = append(out, c.Elementary()...)
+	}
+	return out
+}
+
+// DataDef es el DEFINE DATA resuelto.
+type DataDef struct {
+	Roots    []*Field          `json:"campos"`
+	byName   map[string]*Field // nombre en mayúsculas, sin calificar
+	Missing  []string          `json:"data_areas_faltantes,omitempty"`
+	Warnings []string          `json:"advertencias,omitempty"`
+}
+
+// Lookup busca un campo por nombre (acepta VISTA.CAMPO y subíndices: #A(1)).
+func (d *DataDef) Lookup(name string) *Field {
+	n := strings.ToUpper(strings.TrimSpace(name))
+	if i := strings.IndexByte(n, '('); i > 0 {
+		n = n[:i]
+	}
+	if i := strings.LastIndexByte(n, '.'); i > 0 && i < len(n)-1 {
+		n = n[i+1:]
+	}
+	return d.byName[n]
+}
+
+// AreaLoader devuelve el fuente de una data area (LDA/PDA/GDA) por nombre, o "" si no la tiene.
+type AreaLoader func(name string) string
+
+var (
+	formatRe = regexp.MustCompile(`^\(\s*([ANPIBDTLFC])\s*(\d*)(?:[.,](\d+))?\s*(?:/\s*([^)]*))?\)$`)
+	fieldRe  = regexp.MustCompile(`^(\d{1,2})\s+([#A-Z0-9@$&_\-]+)\s*(.*)$`)
+	viewRe   = regexp.MustCompile(`^VIEW\s+(?:OF\s+)?([A-Z0-9\-_]+)`)
+	usingRe  = regexp.MustCompile(`^(LOCAL|PARAMETER|GLOBAL)\s+USING\s+([A-Z0-9#@$\-_]+)`)
+)
+
+// parseDefineData lee las líneas del DEFINE DATA (sin comentarios, en mayúsculas) y resuelve las data areas.
+func parseDefineData(lines []srcLine, load AreaLoader, d *DataDef, depth int) {
+	if d.byName == nil {
+		d.byName = map[string]*Field{}
+	}
+	section := "LOCAL"
+	var stack []*Field
+	var lastView string
+	source := ""
+	for _, l := range lines {
+		text := strings.TrimSpace(l.Text)
+		up := strings.ToUpper(text)
+		switch {
+		case up == "" || strings.HasPrefix(up, "DEFINE DATA") && strings.TrimSpace(strings.TrimPrefix(up, "DEFINE DATA")) == "":
+			continue
+		case strings.HasPrefix(up, "END-DEFINE"):
+			return
+		}
+		up = strings.TrimSpace(strings.TrimPrefix(up, "DEFINE DATA "))
+		if m := usingRe.FindStringSubmatch(up); m != nil {
+			src := load(m[2])
+			if src == "" || depth > 5 {
+				d.Missing = append(d.Missing, m[2])
+				continue
+			}
+			sub := splitLines(src)
+			// la data area tiene su propio DEFINE DATA (LDA) o solo los campos
+			before := len(d.Roots)
+			parseDefineData(sub, load, d, depth+1)
+			for _, f := range d.Roots[before:] {
+				markSection(f, m[1], m[2])
+			}
+			continue
+		}
+		if up == "LOCAL" || up == "PARAMETER" || up == "GLOBAL" || up == "INDEPENDENT" || up == "CONTEXT" {
+			section, stack, source = up, nil, ""
+			continue
+		}
+		m := fieldRe.FindStringSubmatch(up)
+		if m == nil {
+			continue // INIT en otra línea, comentarios sueltos, etc.
+		}
+		level, _ := strconv.Atoi(m[1])
+		f := &Field{Level: level, Name: m[2], Section: section, Source: source}
+		rest := strings.TrimSpace(m[3])
+		switch {
+		case strings.HasPrefix(rest, "REDEFINE"):
+			f.Redefine = true
+			f.Name = strings.TrimSpace(strings.TrimPrefix(rest, "REDEFINE"))
+			if i := strings.IndexAny(f.Name, " ("); i > 0 {
+				f.Name = f.Name[:i]
+			}
+		case viewRe.MatchString(rest):
+			f.DDM = viewRe.FindStringSubmatch(rest)[1]
+			lastView = f.Name
+		case strings.HasPrefix(rest, "("):
+			end := strings.IndexByte(rest, ')')
+			if end < 0 {
+				d.Warnings = append(d.Warnings, fmt.Sprintf("línea %d: formato sin cerrar: %s", l.N, text))
+				continue
+			}
+			fm := formatRe.FindStringSubmatch(rest[:end+1])
+			if fm == nil {
+				// grupo con dimensión: 1 #TABLA (1:10)
+				if strings.Contains(rest[:end], ":") {
+					f.Occurs = occurs(rest[1:end])
+				}
+				break
+			}
+			f.Format = fm[1]
+			f.Length, _ = strconv.Atoi(fm[2])
+			f.Decimals, _ = strconv.Atoi(fm[3])
+			f.Occurs = occurs(fm[4])
+			if f.Format == "C" && f.Length == 0 {
+				f.Length = 2
+			}
+			if f.Length == 0 && strings.Contains(rest[end:], "DYNAMIC") {
+				f.Dynamic = true
+			}
+			if f.Length == 0 && !f.Dynamic && f.Format != "D" && f.Format != "T" && f.Format != "L" {
+				f.Dynamic = true
+			}
+		}
+		// ubicar en el árbol
+		for len(stack) > 0 && stack[len(stack)-1].Level >= level {
+			stack = stack[:len(stack)-1]
+		}
+		if len(stack) == 0 {
+			d.Roots = append(d.Roots, f)
+			if f.DDM == "" {
+				lastView = ""
+			}
+		} else {
+			parent := stack[len(stack)-1]
+			parent.Children = append(parent.Children, f)
+			if lastView != "" {
+				f.View = lastView
+			}
+		}
+		if f.Redefine {
+			continue // el REDEFINE no se indexa ni se apila: sus hijos tampoco interesan para las pruebas
+		}
+		stack = append(stack, f)
+		if _, dup := d.byName[f.Name]; !dup {
+			d.byName[f.Name] = f
+		}
+	}
+}
+
+func markSection(f *Field, section, source string) {
+	f.Section, f.Source = section, source
+	for _, c := range f.Children {
+		markSection(c, section, source)
+	}
+}
+
+// occurs interpreta "1:5", "5", "1:5,1:3" (se multiplica).
+func occurs(s string) int {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	total := 1
+	for _, dim := range strings.Split(s, ",") {
+		lo, hi, ok := strings.Cut(strings.TrimSpace(dim), ":")
+		if !ok {
+			n, err := strconv.Atoi(strings.TrimSpace(lo))
+			if err != nil {
+				return 0
+			}
+			total *= n
+			continue
+		}
+		a, e1 := strconv.Atoi(strings.TrimSpace(lo))
+		b, e2 := strconv.Atoi(strings.TrimSpace(hi))
+		if e1 != nil || e2 != nil || b < a {
+			return 0 // dimensión variable (1:V): no se puede saber
+		}
+		total *= b - a + 1
+	}
+	return total
+}
+
+// UnmarshalJSON reconstruye el índice por nombre al leer un análisis guardado.
+func (d *DataDef) UnmarshalJSON(b []byte) error {
+	type plain DataDef
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*d = DataDef(p)
+	d.byName = map[string]*Field{}
+	var walk func(fs []*Field)
+	walk = func(fs []*Field) {
+		for _, f := range fs {
+			if f.Redefine {
+				continue
+			}
+			if _, dup := d.byName[f.Name]; !dup {
+				d.byName[f.Name] = f
+			}
+			walk(f.Children)
+		}
+	}
+	walk(d.Roots)
+	return nil
+}

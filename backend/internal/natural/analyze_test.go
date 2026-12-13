@@ -1,0 +1,166 @@
+package natural
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func loadExample(t *testing.T, name string) *Analysis {
+	t.Helper()
+	dir := "../../../ejemplos/fuentes"
+	src, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Analyze(name, string(src), func(area string) string {
+		for _, ext := range []string{".NSL", ".NSA", ".NSG"} {
+			if b, err := os.ReadFile(filepath.Join(dir, area+ext)); err == nil {
+				return string(b)
+			}
+		}
+		return ""
+	})
+}
+
+func findRule(a *Analysis, text string) *Rule {
+	for i := range a.Rules {
+		if strings.Contains(a.Rules[i].Text, text) {
+			return &a.Rules[i]
+		}
+	}
+	return nil
+}
+
+func TestBatchCTAS0020(t *testing.T) {
+	a := loadExample(t, "CTAS0020.NSP")
+	if a.Kind != KindBatch || len(a.Warnings) != 0 {
+		t.Fatalf("tipo=%s advertencias=%v", a.Kind, a.Warnings)
+	}
+	if len(a.WorkFilesIn) != 1 || a.WorkFilesIn[0].Number != 1 {
+		t.Fatalf("entrada: %+v", a.WorkFilesIn)
+	}
+	in := a.WorkFilesIn[0]
+	if strings.Join(in.Fields, ",") != "#CUENTA,#TIPO,#IMPORTE,#FECHA" || in.Bytes != 10+1+7+8 {
+		t.Fatalf("registro de entrada: %+v", in)
+	}
+	if len(a.WorkFilesOut) != 2 || a.WorkFilesOut[0].Number != 2 || a.WorkFilesOut[1].Number != 3 {
+		t.Fatalf("salidas: %+v", a.WorkFilesOut)
+	}
+	if f := a.Data.Lookup("#TOT-DEBITOS"); f == nil || f.Source != "CTAS020L" || f.Format != "P" || f.Length != 15 || f.Decimals != 2 {
+		t.Fatalf("campo de la LDA: %+v", f)
+	}
+	r := findRule(a, "#TIPO NE 'D'")
+	if r == nil || r.Source != "entrada" || r.Logic != "AND" || len(r.Comparisons) != 2 {
+		t.Fatalf("regla de tipo: %+v", r)
+	}
+	if r.Comparisons[1] != (Comparison{Field: "#TIPO", Op: "!=", Value: "'C'"}) {
+		t.Fatalf("comparación: %+v", r.Comparisons[1])
+	}
+	eff := strings.Join(r.Effects, " | ")
+	if !strings.Contains(eff, "MOVE 'TIPO DE MOVIMIENTO INVALIDO'") || !strings.Contains(eff, "→ WRITE WORK FILE 3") || !strings.Contains(eff, "ESCAPE TOP") {
+		t.Fatalf("efectos: %s", eff)
+	}
+	if r := findRule(a, "#IMPORTE <= 0"); r == nil || r.Comparisons[0].Op != "<=" || r.Comparisons[0].Value != "0" {
+		t.Fatalf("importe: %+v", r)
+	}
+	if r := findRule(a, "#RECHAZADOS > 0"); r == nil || r.Source != "interno" || strings.Join(r.Effects, "") != "TERMINATE 8" {
+		t.Fatalf("terminate: %+v", r)
+	}
+	vals := 0
+	for _, r := range a.Rules {
+		if r.Kind == "VALUE" && r.DecideField == "#TIPO" {
+			vals++
+		}
+		if r.Kind == "NONE" && strings.Join(r.Values, ",") != "'D','C'" {
+			t.Fatalf("NONE: %+v", r)
+		}
+	}
+	if vals != 2 {
+		t.Fatalf("VALUE: %d", vals)
+	}
+	if len(a.Reports) != 1 || a.Reports[0].Number != 1 {
+		t.Fatalf("reportes: %+v", a.Reports)
+	}
+}
+
+func TestOnlineCLIM0100(t *testing.T) {
+	a := loadExample(t, "CLIM0100.NSP")
+	if a.Kind != KindOnline {
+		t.Fatalf("tipo=%s", a.Kind)
+	}
+	if len(a.Screens) != 1 || a.Screens[0].Map != "CLIM010M" || strings.Join(a.Screens[0].Fields, ",") != "#NRO-CLIENTE,#TIPO-DOC,#OPCION" {
+		t.Fatalf("pantalla: %+v", a.Screens)
+	}
+	r := findRule(a, "#NRO-CLIENTE = 0")
+	if r == nil || strings.Join(r.Effects, "") != "REINPUT 'INGRESE EL NUMERO DE CLIENTE'" {
+		t.Fatalf("reinput: %+v", r)
+	}
+	if r := findRule(a, "NO RECORDS"); r == nil || r.Source != "adabas" || r.Effects[0] != "REINPUT 'CLIENTE INEXISTENTE'" {
+		t.Fatalf("norec: %+v", r)
+	}
+	if r := findRule(a, "ESTADO = 'B'"); r == nil || r.Source != "adabas" {
+		t.Fatalf("estado: %+v", r)
+	}
+	// el IF anidado dentro de VALUE 'B'
+	if r := findRule(a, "#NRO-CLIENTE < 1000"); r == nil || r.Comparisons[0].Value != "1000" {
+		t.Fatalf("anidado: %+v", r)
+	}
+	if r := findRule(a, "#OPCION = 'B'"); r == nil || !strings.Contains(strings.Join(r.Effects, "|"), "UPDATE (Adabas)") || strings.Contains(strings.Join(r.Effects, "|"), "CONSULTA OK") {
+		t.Fatalf("el ELSE no debería entrar en los efectos: %+v", r)
+	}
+	var find *DBAccess
+	for i := range a.Adabas {
+		if a.Adabas[i].Statement == "FIND" {
+			find = &a.Adabas[i]
+		}
+	}
+	if find == nil || find.DDM != "CLIENTES" || find.Descriptor != "NRO-CLIENTE" || find.Value != "#NRO-CLIENTE" {
+		t.Fatalf("FIND: %+v", find)
+	}
+}
+
+func TestSoloAdabasCTAS0010(t *testing.T) {
+	a := loadExample(t, "CTAS0010.NSP")
+	if a.Kind != KindBatch || len(a.WorkFilesIn) != 0 {
+		t.Fatalf("%+v", a)
+	}
+	if len(a.Adabas) != 1 || a.Adabas[0].Statement != "READ" || a.Adabas[0].Descriptor != "SUCURSAL" {
+		t.Fatalf("adabas: %+v", a.Adabas)
+	}
+	if r := findRule(a, "SALDO < 0"); r == nil || r.Source != "adabas" {
+		t.Fatalf("regla: %+v", r)
+	}
+}
+
+func TestDataAreaFaltante(t *testing.T) {
+	a := Analyze("X.NSP", "DEFINE DATA LOCAL USING NOESTA\nLOCAL\n1 #A (A1)\nEND-DEFINE\nWRITE #A\nEND\n", nil)
+	if len(a.Warnings) == 0 || !strings.Contains(a.Warnings[0], "NOESTA") {
+		t.Fatalf("%v", a.Warnings)
+	}
+}
+
+func TestFormatos(t *testing.T) {
+	src := `DEFINE DATA LOCAL
+1 #G
+  2 #A (A10)
+  2 #N (N7.2)
+  2 #P (P9)
+  2 #I (I4)
+  2 #D (D)
+  2 #L (L)
+  2 #T (A5/1:3)
+1 #R REDEFINE #G
+  2 #X (A1)
+END-DEFINE
+END`
+	a := Analyze("F.NSP", src, nil)
+	g := a.Data.Lookup("#G")
+	if g == nil || g.Bytes() != 10+9+5+4+4+1+15 {
+		t.Fatalf("bytes del grupo: %d", g.Bytes())
+	}
+	if a.Data.Lookup("#T").Occurs != 3 || a.Data.Lookup("#N").FormatString() != "N7.2" {
+		t.Fatal("ocurrencias o formato")
+	}
+}
