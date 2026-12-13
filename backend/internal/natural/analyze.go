@@ -18,7 +18,7 @@ const (
 
 // AnalyzerVersion cambia cuando el análisis mejora de forma que los programas
 // ya importados deben reanalizarse (p. ej. formatos que antes no se entendían).
-const AnalyzerVersion = 2
+const AnalyzerVersion = 7
 
 // Analysis es el resultado del análisis de un programa.
 type Analysis struct {
@@ -88,6 +88,7 @@ type Comparison struct {
 	Value      string `json:"valor,omitempty"`
 	ValueField string `json:"contra_campo,omitempty"`
 	Thru       string `json:"hasta,omitempty"`
+	Via        string `json:"via,omitempty"` // el campo del fuente, si es una copia de Field (MOVE #ENT TO #X)
 }
 
 // Rule es una decisión del programa con lo que pasa cuando se cumple.
@@ -96,7 +97,8 @@ type Rule struct {
 	Line        int          `json:"linea"`
 	Kind        string       `json:"tipo"` // IF, WHEN, VALUE, NONE, ACCEPT, REJECT, NOREC
 	Text        string       `json:"texto"`
-	Logic       string       `json:"logica,omitempty"` // AND / OR entre comparaciones
+	Logic       string       `json:"logica,omitempty"`    // AND / OR entre comparaciones
+	Expr        string       `json:"expresion,omitempty"` // con lógica MIXTA: cómo se combinan (índices de Comparisons)
 	Comparisons []Comparison `json:"comparaciones"`
 	Effects     []string     `json:"efectos"`
 	Source      string       `json:"sobre"` // entrada | adabas | interno
@@ -175,7 +177,14 @@ func upperCode(s string) string {
 
 // tokenize separa literales, paréntesis, operadores y palabras.
 func tokenize(s string) []string {
+	toks, _ := tokenizePos(s)
+	return toks
+}
+
+// tokenizePos es tokenize con la posición (byte) donde empieza cada token.
+func tokenizePos(s string) ([]string, []int) {
 	var toks []string
+	var pos []int
 	i := 0
 	depth := 0
 	for i < len(s) {
@@ -188,6 +197,7 @@ func tokenize(s string) []string {
 			for j < len(s) && s[j] != c {
 				j++
 			}
+			pos = append(pos, i)
 			toks = append(toks, s[i:min(j+1, len(s))])
 			i = j + 1
 		case c == '(' || c == ')' || c == '/':
@@ -196,13 +206,16 @@ func tokenize(s string) []string {
 			} else if c == ')' && depth > 0 {
 				depth--
 			}
+			pos = append(pos, i)
 			toks = append(toks, string(c))
 			i++
 		case c == '<' || c == '>' || c == '=' || c == '^':
 			if i+1 < len(s) && (s[i+1] == '=' || (c == '<' && s[i+1] == '>')) {
+				pos = append(pos, i)
 				toks = append(toks, s[i:i+2])
 				i += 2
 			} else {
+				pos = append(pos, i)
 				toks = append(toks, string(c))
 				i++
 			}
@@ -217,15 +230,17 @@ func tokenize(s string) []string {
 				for k < len(s) && s[k] >= '0' && s[k] <= '9' {
 					k++
 				}
+				pos = append(pos, i)
 				toks = append(toks, s[i:j]+"."+s[j+1:k])
 				i = k
 				continue
 			}
+			pos = append(pos, i)
 			toks = append(toks, s[i:j])
 			i = j
 		}
 	}
-	return toks
+	return toks, pos
 }
 
 // Palabras con las que empieza una sentencia: sirven para unir las líneas de continuación.
@@ -235,7 +250,8 @@ END-ENDPAGE END-ERROR END-FIND END-FOR END-HISTOGRAM END-IF END-NOREC END-PARSE 
 END-SORT END-START END-SUBROUTINE END-TOPPAGE END-WORK ESCAPE EXAMINE EXPAND FETCH FIND FOR FORMAT GET HISTOGRAM IF
 IGNORE INCLUDE INPUT LIMIT MOVE MULTIPLY NEWPAGE NONE OBTAIN ON PASSW PERFORM PRINT PROCESS READ REDEFINE
 REDUCE REINPUT REJECT RELEASE REPEAT RESET RESIZE RETRY RUN SELECT SEPARATE SET SKIP SORT STACK STOP STORE
-SUBTRACT SUSPEND TERMINATE UNTIL UPDATE VALUE WHEN WHILE WRITE`)
+SUBTRACT SUSPEND TERMINATE UNTIL UPDATE VALUE WHEN WHILE WRITE LOOP OPEN SEND COMMIT ROLLBACK CALLDBPROC PARSE REQUEST
+CREATE DOWNLOAD UPLOAD`)
 
 func toSet(s string) map[string]bool {
 	m := map[string]bool{}
@@ -249,6 +265,7 @@ type stmt struct {
 	Line  int
 	Last  int    // última línea de la sentencia
 	Label string // R1. READ ... → R1
+	Off   int    // posición del primer token en la sentencia física (si salió de partir otra)
 	Toks  []string
 	Text  string
 }
@@ -278,6 +295,14 @@ func statements(lines []srcLine) []stmt {
 		if toks[0] == "VALUES" { // DECIDE ... VALUES 1: variante de VALUE
 			toks[0] = "VALUE"
 		}
+		// "NONE" y en la línea siguiente "VALUES": es una sola cláusula (NONE [VALUE[S]])
+		if toks[0] == "VALUE" && len(toks) == 1 && len(out) > 0 && out[len(out)-1].kw(0) == "NONE" && len(out[len(out)-1].Toks) == 1 {
+			last := &out[len(out)-1]
+			last.Last = l.N
+			last.Toks = append(last.Toks, toks...)
+			last.Text += " " + strings.TrimSpace(l.Text)
+			continue
+		}
 		if stmtKeywords[toks[0]] || len(out) == 0 || isAssignment(toks) {
 			out = append(out, stmt{Line: l.N, Last: l.N, Label: label, Toks: toks, Text: strings.TrimSpace(l.Text)})
 			continue
@@ -289,27 +314,43 @@ func statements(lines []srcLine) []stmt {
 	}
 	// Una sentencia puede traer otra en la misma línea: "IF #A = 1 ESCAPE TOP".
 	// Se parten solo los casos de condición seguida de una acción.
+	// También "DO IF ..." y "ELSE ESCAPE ..." (modo reporte). Lo que queda se vuelve a partir.
 	var res []stmt
-	for _, s := range out {
-		if (s.kw(0) == "IF" || s.kw(0) == "WHEN") && len(s.Toks) > 2 {
-			if cut := actionStart(s.Toks[1:]); cut > 0 {
-				res = append(res, stmt{Line: s.Line, Last: s.Last, Toks: s.Toks[:cut+1], Text: s.Text})
-				res = append(res, stmt{Line: s.Line, Last: s.Last, Toks: s.Toks[cut+1:], Text: strings.Join(s.Toks[cut+1:], " ")})
-				continue
+	var split func(s stmt)
+	split = func(s stmt) {
+		cut := -1
+		switch k := s.kw(0); {
+		case (k == "IF" || k == "WHEN" || k == "VALUE" || k == "NONE") && len(s.Toks) > 1:
+			if c := actionStart(s.Toks[1:]); c > 0 {
+				cut = c + 1
 			}
+		case (k == "DO" || k == "ELSE") && len(s.Toks) > 1 && (stmtKeywords[s.Toks[1]] || isAssignment(s.Toks[1:])):
+			cut = 1
 		}
-		res = append(res, s)
+		if cut <= 0 {
+			res = append(res, s)
+			return
+		}
+		res = append(res, stmt{Line: s.Line, Last: s.Last, Label: s.Label, Off: s.Off, Toks: s.Toks[:cut], Text: s.Text})
+		split(stmt{Line: s.Line, Last: s.Last, Off: s.Off + cut, Toks: s.Toks[cut:], Text: strings.Join(s.Toks[cut:], " ")})
+	}
+	for _, s := range out {
+		split(s)
 	}
 	return res
 }
 
+// palabras de sentencia que pueden aparecer dentro de una condición
+var inCondition = toSet(`VALUE NONE WHEN ANY ALL`)
+
 var actionKeywords = toSet(`ADD ASSIGN CALLNAT COMPRESS COMPUTE DISPLAY ESCAPE FETCH IGNORE INPUT MOVE PERFORM PRINT
 REINPUT RESET STOP STORE SUBTRACT TERMINATE UPDATE WRITE DO`)
 
-// actionStart devuelve la posición donde empieza una acción dentro de una condición, o -1.
+// actionStart devuelve la posición donde empieza una acción (o cualquier otra sentencia, como
+// un DECIDE o un FIND) dentro de una condición, o -1.
 func actionStart(toks []string) int {
 	for i, t := range toks {
-		if i > 0 && actionKeywords[t] && !isOperator(toks[i-1]) {
+		if i > 0 && (actionKeywords[t] || stmtKeywords[t] && !inCondition[t]) && !isOperator(toks[i-1]) && toks[i-1] != "(" {
 			return i
 		}
 	}
@@ -346,6 +387,7 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 		}
 	}
 	parseDefineData(dd, load, a.Data, 0)
+	a.Data.padRedefines()
 	for _, m := range a.Data.Missing {
 		a.Warnings = append(a.Warnings, fmt.Sprintf("No se cargó la data area %s: sus campos no se conocen. Subila junto al programa.", m))
 	}
@@ -415,7 +457,7 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 
 		// Reglas
 		switch {
-		case k == "IF" && s.kw(1) == "NO" && s.kw(2) == "RECORDS":
+		case k == "IF" && s.kw(1) == "NO" && (s.kw(2) == "RECORDS" || s.kw(2) == "RECORD" || s.kw(2) == ""):
 			newRule(Rule{Line: s.Line, Kind: "NOREC", Text: "IF NO RECORDS FOUND", Effects: blockEffects(sts, i, subEffects), Source: "adabas"})
 		case k == "IF" || k == "WHEN" || (k == "ACCEPT" || k == "REJECT") && s.kw(1) == "IF":
 			start := 1
@@ -426,8 +468,11 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 				break
 			}
 			cond := s.Toks[start:]
-			comps, logic := parseCondition(cond, a.Data)
+			comps, logic, expr := parseConditionExpr(cond, a.Data)
 			r := Rule{Line: s.Line, Kind: k, Text: strings.Join(append([]string{k}, s.Toks[1:]...), " "), Comparisons: comps, Logic: logic}
+			if logic == "MIXTA" {
+				r.Expr = strings.Join(expr, " ")
+			}
 			if k == "ACCEPT" || k == "REJECT" {
 				r.Effects = []string{k + " (el registro " + map[string]string{"ACCEPT": "se procesa", "REJECT": "se descarta"}[k] + ")"}
 			} else {
@@ -442,10 +487,18 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 				}
 			}
 		case k == "VALUE" && decideField != "":
-			vals, refs := valueOperands(s.Toks[1:], a.Data)
+			ops := s.Toks[1:]
+			if cut := actionStart(s.Toks); cut > 0 { // VALUE 'A' MOVE 'X' TO #B: el MOVE no es un valor
+				ops = s.Toks[1:cut]
+			}
+			vals, refs := valueOperands(ops, a.Data)
 			decideValues = append(decideValues, vals...)
 			var comps []Comparison
 			for _, v := range vals {
+				if lo, hi, ok := strings.Cut(v, ":"); ok && isRange(v) {
+					comps = append(comps, Comparison{Field: decideField, Op: "THRU", Value: lo, Thru: hi})
+					continue
+				}
 				comps = append(comps, Comparison{Field: decideField, Op: "=", Value: v})
 			}
 			for _, ref := range refs { // VALUE #TABLA(1): se compara contra una variable del programa
@@ -485,6 +538,7 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 	sortReports(a.Reports)
 	a.Parameters = a.parameterFields()
 	a.classify(ext)
+	a.followCopies(sts)
 	a.markSources()
 	a.adabasWarnings()
 	a.Fields = a.fieldChecks(sts)
@@ -558,7 +612,7 @@ func (a *Analysis) workFile(s stmt, from int) WorkFile {
 			continue
 		}
 		for _, e := range a.Data.Layout(f) {
-			wf.Fields = append(wf.Fields, e.Name)
+			wf.Fields = append(wf.Fields, a.Data.RefName(e))
 			wf.Bytes += e.Bytes() * max(1, e.Occurs)
 			if e.Dynamic {
 				a.Warnings = append(a.Warnings, fmt.Sprintf("línea %d: %s es DYNAMIC: el largo del registro no se puede calcular", s.Line, e.Name))
@@ -737,7 +791,7 @@ func (a *Analysis) markSources() {
 			if f == "" {
 				continue
 			}
-			if inputs[f] {
+			if inputs[f] || f == "*PF-KEY" && len(a.Screens) > 0 { // la tecla la elige el caso
 				r.Source = "entrada"
 				break
 			}
@@ -758,7 +812,7 @@ func (a *Analysis) markSources() {
 
 var opMap = map[string]string{
 	"=": "=", "EQ": "=", "EQUAL": "=",
-	"NE": "!=", "<>": "!=", "^=": "!=", "NOT=": "!=",
+	"NE": "!=", "<>": "!=", "^=": "!=", "NOT=": "!=", "¬=": "!=",
 	"<": "<", "LT": "<", "LESS": "<",
 	"<=": "<=", "LE": "<=",
 	">": ">", "GT": ">", "GREATER": ">",
@@ -768,22 +822,101 @@ var opMap = map[string]string{
 func isOperator(t string) bool { _, ok := opMap[t]; return ok }
 
 // parseCondition reconoce comparaciones "campo op valor" unidas por AND/OR, incluida la forma
-// abreviada de Natural: #A = 'X' OR = 'Y'.
+// abreviada de Natural: #A = 'X' OR = 'Y'. logic es AND, OR, "" (una sola) o MIXTA; en MIXTA la
+// expresión (con los índices de las comparaciones) dice cómo se combinan.
 func parseCondition(toks []string, d *DataDef) ([]Comparison, string) {
+	comps, logic, _ := parseConditionExpr(toks, d)
+	return comps, logic
+}
+
+var arith = toSet("+ - * /")
+
+func parseConditionExpr(toks []string, d *DataDef) ([]Comparison, string, []string) {
 	var comps []Comparison
+	var expr []string
 	logic := ""
 	lastField := ""
+	join := func(l string) {
+		if logic == "" {
+			logic = l
+		} else if l != "" && logic != l {
+			logic = "MIXTA"
+		}
+	}
+	addComp := func(c Comparison) {
+		expr = append(expr, strconv.Itoa(len(comps)))
+		comps = append(comps, c)
+	}
+	// skipSub saltea un subíndice o paréntesis de valor: devuelve la posición del ")" o k
+	skipSub := func(k int) int {
+		if k+1 < len(toks) && toks[k+1] == "(" {
+			return matchParen(toks, k+1)
+		}
+		return k
+	}
 	for i := 0; i < len(toks); i++ {
 		t := toks[i]
 		if t == "AND" || t == "OR" {
-			if logic == "" {
-				logic = t
-			} else if logic != t {
-				logic = "MIXTA"
-			}
+			join(t)
+			expr = append(expr, t)
 			continue
 		}
-		if t == "(" || t == ")" || t == "NOT" {
+		// NOT ( ... ): se niega el grupo (De Morgan si se puede)
+		if t == "NOT" && i+1 < len(toks) && toks[i+1] == "(" {
+			end := matchParen(toks, i+1)
+			inner, l, ie := parseConditionExpr(toks[i+2:end], d)
+			neg, ok := negateAll(inner)
+			off := len(comps)
+			if ok && l != "MIXTA" {
+				if len(inner) > 1 {
+					join(map[string]string{"AND": "OR", "OR": "AND"}[l])
+				}
+				expr = append(expr, "(")
+				for n := range neg {
+					if n > 0 {
+						expr = append(expr, map[string]string{"AND": "OR", "OR": "AND"}[l])
+					}
+					expr = append(expr, strconv.Itoa(off+n))
+				}
+				expr = append(expr, ")")
+				comps = append(comps, neg...)
+			} else {
+				join("MIXTA")
+				expr = append(expr, "NOT", "(")
+				expr = append(expr, shiftExpr(ie, off)...)
+				expr = append(expr, ")")
+				comps = append(comps, inner...)
+			}
+			i = end
+			continue
+		}
+		// variable lógica sola: IF #FIN, IF NOT #FIN
+		not := t == "NOT"
+		lt := t
+		if not && i+1 < len(toks) {
+			lt = toks[i+1]
+		}
+		if f := d.Lookup(lt); f != nil && f.Format == "L" {
+			next := i + 1
+			if not {
+				next++
+			}
+			if next >= len(toks) || toks[next] == "AND" || toks[next] == "OR" || toks[next] == ")" || toks[next] == "THEN" {
+				v := "TRUE"
+				if not {
+					v = "FALSE"
+				}
+				addComp(Comparison{Field: lt, Op: "=", Value: v})
+				lastField = lt
+				i = next - 1
+				continue
+			}
+		}
+		if t == "(" || t == ")" {
+			expr = append(expr, t)
+			continue
+		}
+		if t == "NOT" || t == "THEN" {
 			continue
 		}
 		field := ""
@@ -794,20 +927,33 @@ func parseCondition(toks []string, d *DataDef) ([]Comparison, string) {
 			field = t
 			j = i + 1
 			if j < len(toks) && toks[j] == "(" && !strings.HasPrefix(toks[min(j+1, len(toks)-1)], "N") { // subíndice
-				for j < len(toks) && toks[j] != ")" {
-					j++
-				}
-				j++
+				j = matchParen(toks, j) + 1
 			}
 		} else {
+			if !strings.HasPrefix(t, "'") && !isNumber(t) {
+				i = skipSub(i) // campo desconocido con subíndice
+			}
 			continue
 		}
 		if field == "" || j >= len(toks) {
 			continue
 		}
 		op := toks[j]
+		if arith[op] { // #A + #B > #C: una cuenta, no se evalúa
+			k := j
+			for k < len(toks) && !isOperator(toks[k]) && toks[k] != "AND" && toks[k] != "OR" {
+				k++
+			}
+			if k+1 < len(toks) {
+				k = skipSub(k + 1)
+			}
+			addComp(Comparison{Op: "?", Value: strings.Join(toks[i:min(k+1, len(toks))], " ")})
+			lastField = ""
+			i = k
+			continue
+		}
 		neg := false
-		if op == "NOT" && j+1 < len(toks) {
+		if (op == "NOT" || op == "¬") && j+1 < len(toks) {
 			neg, j = true, j+1
 			op = toks[j]
 		}
@@ -817,7 +963,7 @@ func parseCondition(toks []string, d *DataDef) ([]Comparison, string) {
 			if neg {
 				c.Op = "IS NOT"
 			}
-			comps = append(comps, c)
+			addComp(c)
 			lastField = field
 			i = j + 3
 		case isOperator(op):
@@ -834,7 +980,8 @@ func parseCondition(toks []string, d *DataDef) ([]Comparison, string) {
 				o = "!="
 			}
 			c := Comparison{Field: field, Op: o}
-			if toks[k] == "MASK" && k+2 < len(toks) {
+			switch {
+			case toks[k] == "MASK" && k+2 < len(toks):
 				c.Op = "MASK"
 				if neg || o == "!=" {
 					c.Op = "NOT MASK"
@@ -845,23 +992,48 @@ func parseCondition(toks []string, d *DataDef) ([]Comparison, string) {
 					k++
 				}
 				c.Value = strings.Join(toks[start:k], "") // (DD/MM/YYYY) viene partido en tokens
-			} else if isFieldToken(toks[k], d) {
+			case isFieldToken(toks[k], d):
 				c.ValueField = toks[k]
-			} else {
+				k = skipSub(k)
+			case strings.HasPrefix(toks[k], "'") || strings.HasPrefix(toks[k], `"`) || isNumber(toks[k]) ||
+				strings.HasPrefix(toks[k], "H'") || strings.HasPrefix(toks[k], "D'") || strings.HasPrefix(toks[k], "T'") ||
+				toks[k] == "TRUE" || toks[k] == "FALSE":
 				c.Value = toks[k]
+			default: // otra cosa (campo que no se conoce, *variable, cuenta): no se puede evaluar
+				c.Op, c.Value = "?", strings.Join(toks[i:min(k+1, len(toks))], " ")
+				c.Field = ""
+				k = skipSub(k)
+			}
+			if k+1 < len(toks) && arith[toks[k+1]] { // #A > #B + 1
+				c.Op, c.Field, c.ValueField = "?", "", ""
+				for k+1 < len(toks) && toks[k+1] != "AND" && toks[k+1] != "OR" && toks[k+1] != ")" {
+					k++
+				}
 			}
 			if k+2 < len(toks) && toks[k+1] == "THRU" {
 				c.Op, c.Thru = "THRU", toks[k+2]
 				k += 2
 			}
-			comps = append(comps, c)
+			addComp(c)
 			lastField = field
 			i = k
 		default:
 			lastField = field
 		}
 	}
-	return comps, logic
+	return comps, logic, expr
+}
+
+// shiftExpr suma off a los índices de comparación de una expresión.
+func shiftExpr(e []string, off int) []string {
+	out := make([]string, len(e))
+	for i, t := range e {
+		if n, err := strconv.Atoi(t); err == nil {
+			t = strconv.Itoa(n + off)
+		}
+		out[i] = t
+	}
+	return out
 }
 
 func isFieldToken(t string, d *DataDef) bool {
@@ -1034,6 +1206,11 @@ func valueOperands(toks []string, d *DataDef) (lits, refs []string) {
 	for i := 0; i < len(toks); i++ {
 		t := toks[i]
 		switch {
+		case strings.Contains(t, ":") && isRange(t): // VALUE 1:5 (rango)
+			lits = append(lits, t)
+		case i+2 < len(toks) && toks[i+1] == ":" && isRange(t+":"+toks[i+2]):
+			lits = append(lits, t+":"+toks[i+2])
+			i += 2
 		case strings.HasPrefix(t, "'") || strings.HasPrefix(t, `"`) || isNumber(t):
 			lits = append(lits, t)
 		case isFieldToken(t, d):
@@ -1369,4 +1546,50 @@ func (a *Analysis) mapFields(src string) []string {
 		}
 	}
 	return out
+}
+
+// matchParen devuelve la posición del ")" que cierra el "(" de toks[open] (o el final).
+func matchParen(toks []string, open int) int {
+	depth := 0
+	for k := open; k < len(toks); k++ {
+		switch toks[k] {
+		case "(":
+			depth++
+		case ")":
+			depth--
+			if depth == 0 {
+				return k
+			}
+		}
+	}
+	return len(toks) - 1
+}
+
+var negOp = map[string]string{"=": "!=", "!=": "=", "<": ">=", ">=": "<", ">": "<=", "<=": ">",
+	"MASK": "NOT MASK", "NOT MASK": "MASK", "IS": "IS NOT", "IS NOT": "IS"}
+
+// negateAll niega cada comparación; ok = false si alguna no se sabe negar (THRU).
+func negateAll(cs []Comparison) ([]Comparison, bool) {
+	out := make([]Comparison, 0, len(cs))
+	for _, c := range cs {
+		if c.Op == "=" && c.ValueField == "" && (c.Value == "TRUE" || c.Value == "FALSE") {
+			c.Value = map[string]string{"TRUE": "FALSE", "FALSE": "TRUE"}[c.Value]
+			out = append(out, c)
+			continue
+		}
+		o, ok := negOp[c.Op]
+		if !ok {
+			return cs, false
+		}
+		c.Op = o
+		out = append(out, c)
+	}
+	return out, true
+}
+
+// isRange dice si t es un rango de VALUE: 1:5, 'A':'F'.
+func isRange(t string) bool {
+	lo, hi, ok := strings.Cut(t, ":")
+	lit := func(s string) bool { return isNumber(s) || len(s) >= 2 && (s[0] == '\'' || s[0] == '"') }
+	return ok && lit(lo) && lit(hi)
 }

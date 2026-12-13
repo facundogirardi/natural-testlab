@@ -71,8 +71,14 @@ func calibrar(args []string) (int, error) {
 		total, panics, noRules, noInputs, writers, simOK, cases, pending, fields, unchecked int
 		kinds                                                                               map[string]int
 		missing, warnings, simErrors                                                        map[string]int
+		probed, rulesAll, copyErrs                                                          int
+		noProbe                                                                             map[string]int
+		badCopies                                                                           int
+		badCopyEx                                                                           []string
 	}
 	st.kinds, st.missing, st.warnings, st.simErrors = map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
+	st.noProbe = map[string]int{}
+	cov := newCoverageStats()
 	examples := map[string]string{}
 	digits := regexp.MustCompile(`\d+`)
 	for _, path := range progs {
@@ -119,8 +125,31 @@ func calibrar(args []string) (int, error) {
 				}
 			}
 			st.pending += pend
+			cov.add(a, cases)
 			st.fields += len(a.Fields)
 			st.unchecked += len(a.Unvalidated())
+			// cobertura medida: cuántas reglas llevan sonda en la copia instrumentada
+			st.rulesAll += len(a.Rules)
+			// la copia como la arma una corrida: con Adabas simulado si graba (y se puede) y con sondas
+			cp, pr, err := natural.TestCopy(string(src), a, natural.CopyOptions{CoverageWF: 31, SimulateWF: simWF(a)})
+			if err != nil && simWF(a) > 0 {
+				cp, pr, err = natural.TestCopy(string(src), a, natural.CopyOptions{CoverageWF: 31})
+			}
+			if err != nil {
+				st.copyErrs++
+				st.noProbe["no se pudo armar la copia: "+strings.SplitN(err.Error(), ":", 2)[0]] += len(a.Rules)
+			} else {
+				st.probed += len(pr.Rules)
+				if err := natural.CheckCopy(string(src), cp, a, pr); err != nil {
+					st.badCopies++
+					if len(st.badCopyEx) < 15 {
+						st.badCopyEx = append(st.badCopyEx, filepath.Base(path)+": "+err.Error())
+					}
+				}
+				for _, why := range pr.Unmeasurable {
+					st.noProbe[digits.ReplaceAllString(why, "N")]++
+				}
+			}
 			simMsg := ""
 			if len(a.Writes()) > 0 {
 				st.writers++
@@ -157,6 +186,7 @@ func calibrar(args []string) (int, error) {
 	fmt.Printf("Sin entradas detectadas:        %d (%s)\n", st.noInputs, pct(st.noInputs, st.total))
 	fmt.Printf("Casos generados:                %d, %d a completar (%s)\n", st.cases, st.pending, pct(st.pending, st.cases))
 	fmt.Printf("Campos de entrada:              %d, %d con riesgo (%s)\n", st.fields, st.unchecked, pct(st.unchecked, st.fields))
+	fmt.Printf("Reglas con sonda (medibles):    %d de %d (%s); programas sin copia instrumentable: %d\n", st.probed, st.rulesAll, pct(st.probed, st.rulesAll), st.copyErrs)
 	fmt.Printf("Graban en Adabas:               %d, simulables %d (%s)\n", st.writers, st.simOK, pct(st.simOK, st.writers))
 	top := func(title string, m map[string]int) {
 		if len(m) == 0 {
@@ -177,7 +207,13 @@ func calibrar(args []string) (int, error) {
 	top("Data areas que faltan", st.missing)
 	top("Advertencias más comunes", st.warnings)
 	top("Por qué no se puede simular Adabas", st.simErrors)
-	if st.panics > 0 {
+	top("Reglas sin sonda de cobertura", st.noProbe)
+	fmt.Printf("\nCopias de prueba con problemas (reglas o referencias distintas al original): %d\n", st.badCopies)
+	for _, x := range st.badCopyEx {
+		fmt.Println("  " + x)
+	}
+	cov.print(*verbose)
+	if st.panics > 0 || cov.encodeFail > 0 {
 		return 1, nil
 	}
 	return 0, nil
@@ -195,4 +231,18 @@ func sortedByCount(m map[string]int) []string {
 		return keys[i] < keys[j]
 	})
 	return keys
+}
+
+// simWF: work file de la simulación de Adabas para la copia de la calibración (0 si no graba o
+// si el programa ya usa el 32).
+func simWF(a *natural.Analysis) int {
+	if len(a.Writes()) == 0 {
+		return 0
+	}
+	for _, w := range append(append([]natural.WorkFile{}, a.WorkFilesIn...), a.WorkFilesOut...) {
+		if w.Number == 32 {
+			return 0
+		}
+	}
+	return 32
 }

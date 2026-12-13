@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 
 	"natural-testlab/internal/ebcdic"
@@ -30,6 +31,7 @@ const (
 // Codec codifica registros de una lista de campos elementales.
 type Codec struct {
 	Fields   []*natural.Field
+	Refs     []string // nombre de cada campo en el registro (calificado si se repite); vacío = el del campo
 	Mode     string
 	CodePage string // solo en modo ebcdic (cp037 por defecto)
 }
@@ -70,14 +72,8 @@ func (c Codec) RecordLen() int {
 // Names devuelve los nombres de los campos, desplegando las ocurrencias: #T(1), #T(2)...
 func (c Codec) Names() []string {
 	var out []string
-	for _, f := range c.Fields {
-		if f.Occurs > 1 {
-			for i := 1; i <= f.Occurs; i++ {
-				out = append(out, fmt.Sprintf("%s(%d)", f.Name, i))
-			}
-			continue
-		}
-		out = append(out, f.Name)
+	for _, s := range c.slots() {
+		out = append(out, s.name)
 	}
 	return out
 }
@@ -89,14 +85,18 @@ type slot struct {
 
 func (c Codec) slots() []slot {
 	var out []slot
-	for _, f := range c.Fields {
+	for i, f := range c.Fields {
+		name := f.Name
+		if i < len(c.Refs) && c.Refs[i] != "" {
+			name = c.Refs[i]
+		}
 		if f.Occurs > 1 {
 			for i := 1; i <= f.Occurs; i++ {
-				out = append(out, slot{fmt.Sprintf("%s(%d)", f.Name, i), f})
+				out = append(out, slot{fmt.Sprintf("%s(%d)", name, i), f})
 			}
 			continue
 		}
-		out = append(out, slot{f.Name, f})
+		out = append(out, slot{name, f})
 	}
 	return out
 }
@@ -212,7 +212,7 @@ func (c Codec) encodeField(f *natural.Field, v string) ([]byte, error) {
 		}
 		if f.Format == "D" || f.Format == "T" {
 			if c.Mode == EBCDIC {
-				return nil, fmt.Errorf("formato %s en un work file binario no está soportado: usá N8 en el registro", f.Format)
+				return encodeNaturalDateTime(v, f.Format)
 			}
 			digits := strings.TrimSpace(v)
 			if len(digits) > w || strings.Trim(digits, "0123456789") != "" {
@@ -247,22 +247,22 @@ func (c Codec) encodeField(f *natural.Field, v string) ([]byte, error) {
 		}
 		return zonedText(all, w, neg), nil
 	case "B":
-		b, err := hex.DecodeString(strings.ReplaceAll(v, " ", ""))
-		if v == "" {
-			b, err = make([]byte, f.Length), nil
+		h, err := BinaryHex(v, f.Length)
+		if err != nil {
+			return nil, err
 		}
-		if err != nil || len(b) > f.Length {
-			return nil, fmt.Errorf("binario %q: se esperan hasta %d bytes en hexadecimal", v, f.Length)
-		}
-		b = append(make([]byte, f.Length-len(b)), b...)
+		b, _ := hex.DecodeString(h)
 		if c.Mode == EBCDIC {
 			return b, nil
 		}
 		return []byte(strings.ToUpper(hex.EncodeToString(b))), nil
 	case "L":
 		t := strings.EqualFold(v, "TRUE") || v == "X" || v == "1"
-		if c.Mode == EBCDIC {
-			return nil, fmt.Errorf("formato L en un work file binario no está soportado")
+		if c.Mode == EBCDIC { // Natural: TRUE = X'02', FALSE = X'00'
+			if t {
+				return []byte{0x02}, nil
+			}
+			return []byte{0x00}, nil
 		}
 		if t {
 			return []byte("X"), nil
@@ -307,6 +307,24 @@ func (c Codec) decodeField(f *natural.Field, b []byte) string {
 			return strings.ToUpper(hex.EncodeToString(b))
 		}
 		return string(b)
+	case "L":
+		if c.Mode == EBCDIC {
+			if len(b) == 1 && b[0] != 0 {
+				return "X"
+			}
+			return ""
+		}
+		return strings.TrimRight(string(b), " ")
+	case "D", "T":
+		if c.Mode == EBCDIC {
+			v, err := numeric.DecodePacked(b, 0)
+			n, err2 := strconv.ParseInt(v, 10, 64)
+			if err != nil || err2 != nil {
+				return raw()
+			}
+			return fromNaturalDateTime(n, f.Format)
+		}
+		return strings.TrimRight(string(b), " ")
 	default:
 		if c.Mode == EBCDIC {
 			return raw()

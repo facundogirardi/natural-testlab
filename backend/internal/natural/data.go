@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -97,6 +98,10 @@ func (f *Field) Elementary() []*Field {
 type DataDef struct {
 	Roots    []*Field          `json:"campos"`
 	byName   map[string]*Field // nombre en mayúsculas, sin calificar
+	byQual   map[string]*Field // NIVEL1.CAMPO (vista, grupo o REDEFINE de nivel 1)
+	topOf    map[*Field]string // campo de nivel 1 que lo contiene
+	dups     map[string]bool   // nombres repetidos: en los work files van calificados
+	fillers  int
 	redef    map[string]*Field // campo redefinido → su (primer) REDEFINE
 	Missing  []string          `json:"data_areas_faltantes,omitempty"`
 	Warnings []string          `json:"advertencias,omitempty"`
@@ -109,6 +114,9 @@ func (d *DataDef) Lookup(name string) *Field {
 		n = n[:i]
 	}
 	if i := strings.LastIndexByte(n, '.'); i > 0 && i < len(n)-1 {
+		if f := d.byQual[n]; f != nil {
+			return f
+		}
 		n = n[i+1:]
 	}
 	return d.byName[n]
@@ -236,6 +244,15 @@ func parseDefineData(lines []srcLine, load AreaLoader, d *DataDef, depth int) {
 				f.View = lastView
 			}
 		}
+		if f.Name == "FILLER" { // no se pueden referenciar: un nombre propio para cada uno
+			if d.fillers++; d.fillers > 1 {
+				f.Name = fmt.Sprintf("FILLER@%d", d.fillers)
+			}
+		}
+		top := ""
+		if len(stack) > 0 {
+			top = stack[0].Name
+		}
 		// El REDEFINE se apila (sus hijos cuelgan de él) pero no se indexa con el nombre del campo
 		// redefinido: Lookup sigue devolviendo el original y RedefineOf la redefinición.
 		stack = append(stack, f)
@@ -245,10 +262,38 @@ func parseDefineData(lines []srcLine, load AreaLoader, d *DataDef, depth int) {
 			}
 			continue
 		}
-		if _, dup := d.byName[f.Name]; !dup {
-			d.byName[f.Name] = f
+		d.index(f, top)
+	}
+}
+
+// index registra un campo por nombre. Si el nombre se repite, el nombre sin calificar es el del
+// campo que no es de una vista (en Natural el de la vista se usa calificado: VISTA.CAMPO).
+func (d *DataDef) index(f *Field, top string) {
+	if d.byQual == nil {
+		d.byQual, d.topOf, d.dups = map[string]*Field{}, map[*Field]string{}, map[string]bool{}
+	}
+	if top != "" {
+		d.topOf[f] = top
+		if k := top + "." + f.Name; d.byQual[k] == nil {
+			d.byQual[k] = f
 		}
 	}
+	old, dup := d.byName[f.Name]
+	if dup && old != f {
+		d.dups[f.Name] = true
+	}
+	if !dup || old.View != "" && f.View == "" {
+		d.byName[f.Name] = f
+	}
+}
+
+// RefName es el nombre con el que se identifica el campo en un registro: calificado (NIVEL1.CAMPO)
+// si el nombre solo apunta a otro campo con el mismo nombre.
+func (d *DataDef) RefName(f *Field) string {
+	if d.dups[f.Name] && d.byName[f.Name] != f && d.topOf[f] != "" {
+		return d.topOf[f] + "." + f.Name
+	}
+	return f.Name
 }
 
 func markSection(f *Field, section, source string) {
@@ -294,23 +339,25 @@ func (d *DataDef) UnmarshalJSON(b []byte) error {
 	}
 	*d = DataDef(p)
 	d.byName, d.redef = map[string]*Field{}, map[string]*Field{}
-	var walk func(fs []*Field)
-	walk = func(fs []*Field) {
+	var walk func(fs []*Field, top string)
+	walk = func(fs []*Field, top string) {
 		for _, f := range fs {
+			sub := top
+			if sub == "" {
+				sub = f.Name
+			}
 			if f.Redefine {
 				if _, dup := d.redef[f.Name]; !dup {
 					d.redef[f.Name] = f
 				}
-				walk(f.Children)
+				walk(f.Children, sub)
 				continue
 			}
-			if _, dup := d.byName[f.Name]; !dup {
-				d.byName[f.Name] = f
-			}
-			walk(f.Children)
+			d.index(f, top)
+			walk(f.Children, sub)
 		}
 	}
-	walk(d.Roots)
+	walk(d.Roots, "")
 	return nil
 }
 
@@ -367,3 +414,42 @@ func (d *DataDef) Aliases() map[string]Alias {
 }
 
 var fillerRe = regexp.MustCompile(`^(?:(\d+)X|\(X(\d+)\))$`)
+
+// padRedefines completa con un relleno las redefiniciones parciales de un campo A o N que tienen
+// subcampos binarios, empaquetados o de fecha: esos valores no se pueden volcar como texto en el
+// campo original, así que el registro se arma con los subcampos y el relleno hasta el largo total.
+func (d *DataDef) padRedefines() {
+	bases := make([]string, 0, len(d.redef))
+	for b := range d.redef {
+		bases = append(bases, b)
+	}
+	sort.Strings(bases) // numeración estable de los rellenos
+	for _, base := range bases {
+		r := d.redef[base]
+		f := d.byName[base]
+		if f == nil || f.Occurs > 1 || f.Format != "A" && f.Format != "N" || len(r.Children) == 0 {
+			continue
+		}
+		sub := r.Elementary()
+		n, binary := 0, false
+		for _, e := range sub {
+			n += e.Bytes() * max(1, e.Occurs)
+			if e.Dynamic {
+				n = -1
+				break
+			}
+			switch e.Format {
+			case "B", "P", "I", "D", "T", "F", "L":
+				binary = true
+			}
+		}
+		if !binary || n <= 0 || n >= f.Bytes() {
+			continue
+		}
+		d.fillers++
+		pad := &Field{Level: r.Children[0].Level, Name: fmt.Sprintf("FILLER@%d", d.fillers), Format: "A",
+			Length: f.Bytes() - n, Section: r.Section, Source: r.Source, View: r.View}
+		r.Children = append(r.Children, pad)
+		d.index(pad, d.topOf[r.Children[0]])
+	}
+}

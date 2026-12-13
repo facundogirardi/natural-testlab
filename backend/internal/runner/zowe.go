@@ -30,7 +30,7 @@ type ZoweConfig struct {
 	NatBatch   string              `json:"natbatch"`          // programa del EXEC (NATBATCH, o el nucleus de la instalación)
 	NatParm    string              `json:"parm"`              // PARM del EXEC (parámetros dinámicos de Natural)
 	Library    string              `json:"libreria"`          // librería Natural donde está el programa (LOGON)
-	SimLibrary string              `json:"libreria_simulada"` // librería de prueba donde se cataloga la copia con Adabas simulado
+	SimLibrary string              `json:"libreria_simulada"` // librería de prueba donde se cataloga la copia de prueba (Adabas simulado y/o sondas de cobertura)
 	CodePage   string              `json:"code_page"`         // cp037 por defecto
 	Space      string              `json:"space"`             // SPACE de las salidas: (TRK,(15,15),RLSE)
 	TimeoutSec int                 `json:"timeout_seg"`       // espera del job
@@ -159,9 +159,9 @@ func (z *Zowe) JCL(job Job, screenLines []string) (string, error) {
 		}
 	}
 	lib := z.cfg.Library
-	if job.Adabas == "simulado" {
+	if job.Source != "" || job.Adabas == "simulado" {
 		if z.cfg.SimLibrary == "" {
-			return "", fmt.Errorf("el programa graba en Adabas y la prueba lo simula: configurá zowe.libreria_simulada (librería de prueba) y catalogá ahí la copia simulada que deja ntl preparar")
+			return "", fmt.Errorf("la prueba corre una copia del programa (Adabas simulado y/o sondas de cobertura): configurá zowe.libreria_simulada (librería de prueba) y catalogá ahí la copia que deja ntl preparar")
 		}
 		lib = z.cfg.SimLibrary
 	}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import type { Config } from "./types";
+import { Icon } from "./components/UI";
 import Programs from "./pages/Programs";
 import ProgramPage from "./pages/Program";
 import RunPage from "./pages/Run";
@@ -8,7 +9,7 @@ import RunPage from "./pages/Run";
 function useHash() {
   const [hash, setHash] = useState(location.hash || "#/");
   useEffect(() => {
-    const on = () => setHash(location.hash || "#/");
+    const on = () => { setHash(location.hash || "#/"); scrollTo(0, 0); };
     addEventListener("hashchange", on);
     return () => removeEventListener("hashchange", on);
   }, []);
@@ -32,9 +33,21 @@ export default function App() {
   return (
     <>
       <header className="topbar">
-        <a className="brand" href="#/"><span className="brand-mark">⚗</span> natural-testlab</a>
-        <span className="muted small">Pruebas de programas Natural / Adabas</span>
-        {config && <span className="env" title={config.raiz}>Entorno: {config.entorno} · {config.formato}</span>}
+        <div className="topbar-in">
+          <a className="brand" href="#/">
+            <span className="brand-logo"><Icon name="flask" size={18} /></span>
+            <span className="stack" style={{ gap: 0 }}>
+              natural-testlab
+              <span className="brand-sub">Pruebas de programas Natural / Adabas</span>
+            </span>
+          </a>
+          {config && (
+            <span className={`env ${config.en_host ? "host" : ""}`} title={`Datos en ${config.raiz}`}>
+              <span className="dot" />
+              {config.en_host ? "Ejecuta en el mainframe" : "Ejecuta en local"} · {config.entorno} · {config.formato}
+            </span>
+          )}
+        </div>
       </header>
       <main className="content">{page}</main>
     </>

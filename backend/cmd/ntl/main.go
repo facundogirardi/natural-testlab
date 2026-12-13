@@ -222,6 +222,9 @@ func importar(e *engine.Engine, args []string) (int, error) {
 		fmt.Printf("; con riesgo: %s", strings.Join(cv.FieldsRisk, ", "))
 	}
 	fmt.Println(")")
+	if len(cv.RulesInternal) > 0 {
+		fmt.Printf("Sin las %d reglas internas (dependen de datos que calcula el programa): %d%%\n", len(cv.RulesInternal), cv.PercentInput)
+	}
 	return 0, nil
 }
 
@@ -455,9 +458,12 @@ func preparar(e *engine.Engine, args []string) (int, error) {
 		fmt.Fprintf(&b, "%s  %s\n", p.CaseID, filepath.Join(p.Dir, "entradas", "JOB.jcl"))
 		switch p.Adabas {
 		case "simulado":
-			fmt.Fprintf(&b, "   adabas   SIMULADO: catalogá %s en la librería simulada antes del submit\n", p.Source)
+			fmt.Fprintf(&b, "   adabas   SIMULADO (no graba)\n")
 		case "real":
 			fmt.Fprintf(&b, "   adabas   ESCRIBE EN ADABAS DE VERDAD\n")
+		}
+		if p.Source != "" {
+			fmt.Fprintf(&b, "   copia    catalogá %s en la librería de prueba (zowe.libreria_simulada) antes del submit\n", p.Source)
 		}
 		for _, f := range p.Inputs {
 			fmt.Fprintf(&b, "   entrada  %-8s %s\n", f.DD, f.What)

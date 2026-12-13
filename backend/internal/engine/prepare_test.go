@@ -25,7 +25,9 @@ func TestPreparar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"PGM=NATBATCH", "DSN=MIHLQ.NTL.CTAS0020." + id + ".CMWKF01", "LOGON PRUEBAS", "CTAS0020"} {
+	// con cobertura medida (por defecto) corre la copia instrumentada, desde la librería de prueba
+	for _, want := range []string{"PGM=NATBATCH", "DSN=MIHLQ.NTL.CTAS0020." + id + ".CMWKF01", "LOGON NTLSIM", "CTAS0020",
+		"//CMWKF31  DD DSN=MIHLQ.NTL.CTAS0020." + id + ".CMWKF31", "LRECL=8"} {
 		if !strings.Contains(string(jcl), want) {
 			t.Errorf("el JCL no tiene %q:\n%s", want, jcl)
 		}
@@ -33,5 +35,21 @@ func TestPreparar(t *testing.T) {
 	bin, err := os.ReadFile(filepath.Join(dir, id, "entradas", "CMWKF01.bin"))
 	if err != nil || len(bin) == 0 || strings.ContainsRune(string(bin), '\n') {
 		t.Fatalf("la entrada debería estar en EBCDIC sin fin de línea (err %v, %d bytes)", err, len(bin))
+	}
+	copia, err := os.ReadFile(filepath.Join(dir, id, "entradas", "CTAS0020-COBERTURA.NSP"))
+	if err != nil || !strings.Contains(string(copia), "WRITE WORK FILE 31 #NTL-COB") {
+		t.Fatalf("falta la copia instrumentada (err %v)", err)
+	}
+
+	// sin medir cobertura corre el original desde la librería de siempre
+	off := false
+	e.Cfg.Coverage.Measure = &off
+	dir = t.TempDir()
+	if _, err := e.Prepare("CTAS0020", dir, []string{id}, "MIHLQ.NTL"); err != nil {
+		t.Fatal(err)
+	}
+	jcl, _ = os.ReadFile(filepath.Join(dir, id, "entradas", "JOB.jcl"))
+	if !strings.Contains(string(jcl), "LOGON PRUEBAS") || strings.Contains(string(jcl), "CMWKF31") {
+		t.Errorf("sin cobertura:\n%s", jcl)
 	}
 }

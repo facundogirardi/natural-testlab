@@ -44,6 +44,9 @@ func withDefaults(f, def runner.Config) runner.Config {
 	if f.Adabas.WorkFile == 0 {
 		f.Adabas.WorkFile = def.Adabas.WorkFile
 	}
+	if f.Coverage.WorkFile == 0 {
+		f.Coverage.WorkFile = def.Coverage.WorkFile
+	}
 	return f
 }
 

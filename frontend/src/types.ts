@@ -121,7 +121,23 @@ export interface CaseResult {
   diferencias: FileDiff[];
   linea_base?: string;
   adabas?: "simulado" | "real";
+  reglas_ejecutadas?: string[];
+  cobertura_medida?: boolean;
   error?: string;
+}
+
+/** Cobertura medida con las sondas de la copia instrumentada: lo que el programa ejecutó. */
+export interface MeasuredCoverage {
+  work_file: number;
+  reglas: number;
+  con_sonda: number;
+  ejecutadas: string[];
+  no_ejecutadas: string[];
+  casos_medidos: number;
+  porcentaje: number;
+  porcentaje_total: number;
+  sin_sonda?: Record<string, string>;
+  casos_por_regla?: Record<string, string[]>;
 }
 
 export interface Run {
@@ -137,6 +153,7 @@ export interface Run {
   resumen: Summary;
   resultados?: CaseResult[];
   aprobaciones?: Approval[];
+  cobertura_medida?: MeasuredCoverage;
 }
 
 export interface Baseline { corrida: string; aprobado_por: string; fecha: string; formato: string; rc: number; abend?: string }
@@ -152,6 +169,8 @@ export interface ProgramDetail {
   conductor?: string;
   cobertura?: Coverage;
   impacto?: Impact;
+  cobertura_medida?: MeasuredCoverage;
+  cobertura_medida_corrida?: string;
 }
 
 export interface ProgramSummary {
@@ -163,6 +182,8 @@ export interface ProgramSummary {
   ultima_corrida?: Run;
   advertencias: number;
   cobertura?: number;
+  /** % de reglas ejecutadas en la última corrida que midió (-1 = nunca se midió) */
+  cobertura_medida?: number;
 }
 
 export interface Output {
@@ -177,7 +198,7 @@ export interface Output {
 
 export interface CaseFiles { entradas: Output[] | null; salidas: Output[] | null; linea_base: Output[] | null; log?: string }
 
-export interface Config { entorno: string; formato: string; runner: string; usuario_por_header: boolean; raiz: string; adabas?: string; en_host?: boolean }
+export interface Config { entorno: string; formato: string; runner: string; usuario_por_header: boolean; raiz: string; adabas?: string; en_host?: boolean; mide_cobertura?: boolean }
 
 export interface PlanFile { dd: string; que: string; lrecl?: number }
 export interface PlanCase { caso: string; jcl: string; entradas: PlanFile[] | null; salidas: PlanFile[] | null; omitido?: string; adabas?: string; fuente_simulado?: string }
@@ -188,11 +209,13 @@ export interface Coverage {
   reglas_cubiertas: number;
   reglas_pendientes?: string[];
   reglas_sin_casos?: string[];
+  reglas_internas?: string[];
   campos: number;
   campos_sin_riesgo: number;
   campos_sin_validar?: string[];
   campos_sin_probar?: string[];
   porcentaje: number;
+  porcentaje_entrada?: number;
 }
 
 export interface RuleChange {

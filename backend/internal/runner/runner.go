@@ -20,6 +20,8 @@ type Config struct {
 	Zowe    ZoweConfig    `json:"zowe"`
 	Online  OnlineConfig  `json:"online"`
 	Adabas  AdabasConfig  `json:"adabas"`
+	// Coverage: cobertura medida con la copia instrumentada del programa.
+	Coverage CoverageConfig `json:"cobertura"`
 	// Masks son expresiones regulares de lo que cambia en cada corrida (fecha, hora, número de
 	// página, JOBID): se reemplazan antes de comparar los reportes con la línea base.
 	Masks []string `json:"mascaras"`
@@ -32,6 +34,17 @@ type AdabasConfig struct {
 	Mode     string `json:"modo"`                 // simulado (por defecto) | real: si las pruebas graban en Adabas
 	WorkFile int    `json:"work_file_simulacion"` // work file de captura, por defecto 32
 }
+
+// CoverageConfig dice si se mide la cobertura real: cada caso corre una copia del programa con
+// una sonda en cada regla (IF, WHEN, VALUE...) que graba el id de la regla en un work file. Con
+// eso se sabe qué reglas ejecutó de verdad el programa. Activado por defecto.
+type CoverageConfig struct {
+	Measure  *bool `json:"medir,omitempty"` // por defecto true
+	WorkFile int   `json:"work_file"`       // work file de las sondas, por defecto 31
+}
+
+// On dice si se mide la cobertura.
+func (c CoverageConfig) On() bool { return c.Measure == nil || *c.Measure }
 
 // OnlineConfig dice cómo se alimentan los INPUT cuando un online corre en batch (CMOBJIN).
 type OnlineConfig struct {
@@ -52,11 +65,12 @@ type CommandConfig struct {
 // ejemplo si se lo encuentra; ver engine.LoadConfig).
 func DefaultConfig() Config {
 	return Config{
-		Runner:  "comando",
-		Command: CommandConfig{Args: []string{"./mi-programa", "{programa}"}, TimeoutSec: 120},
-		Zowe:    DefaultZowe(),
-		Online:  OnlineConfig{Delimiter: ",", KeyPrefix: "%K"},
-		Adabas:  AdabasConfig{Mode: "simulado", WorkFile: 32},
+		Runner:   "comando",
+		Command:  CommandConfig{Args: []string{"./mi-programa", "{programa}"}, TimeoutSec: 120},
+		Zowe:     DefaultZowe(),
+		Online:   OnlineConfig{Delimiter: ",", KeyPrefix: "%K"},
+		Adabas:   AdabasConfig{Mode: "simulado", WorkFile: 32},
+		Coverage: CoverageConfig{WorkFile: 31},
 		Masks: []string{
 			`\b\d{2}/\d{2}/\d{2,4}\b`,  // fechas dd/mm/aa
 			`\b\d{2}:\d{2}(:\d{2})?\b`, // horas
@@ -86,9 +100,12 @@ type Job struct {
 	Reports   []int  // números de reporte (0 = CMPRINT)
 	// Adabas es "simulado" (corre la copia sin STORE/UPDATE/DELETE de Source), "real" (graba en
 	// Adabas) o "" (el programa no graba).
-	Adabas    string
-	Source    string // fuente simulado (para catalogarlo en la librería de prueba)
-	CaptureWF int    // work file donde la copia simulada deja lo que habría grabado
+	Adabas string
+	// Source es la copia de prueba del programa (Adabas simulado y/o sondas de cobertura), que se
+	// cataloga en la librería de prueba; vacío = corre el programa original.
+	Source     string
+	CaptureWF  int // work file donde la copia simulada deja lo que habría grabado
+	CoverageWF int // work file donde las sondas dejan las reglas ejecutadas (0 = sin sondas)
 }
 
 // Result es lo que devolvió la ejecución.
@@ -161,7 +178,7 @@ func (c *Command) Run(ctx context.Context, job Job) (Result, error) {
 	cmd.Env = append(os.Environ(),
 		"NTL_PROGRAMA="+job.Program, "NTL_CASO="+job.CaseID,
 		"NTL_ENTRADA="+job.InputDir, "NTL_SALIDA="+job.OutputDir, "NTL_TIPO="+job.Kind,
-		"NTL_ADABAS="+job.Adabas, "NTL_FUENTE="+job.Source, fmt.Sprintf("NTL_ADABAS_WF=%d", job.CaptureWF))
+		"NTL_ADABAS="+job.Adabas, "NTL_FUENTE="+job.Source, fmt.Sprintf("NTL_ADABAS_WF=%d", job.CaptureWF), fmt.Sprintf("NTL_COBERTURA_WF=%d", job.CoverageWF))
 	out, err := cmd.CombinedOutput()
 	res := Result{Log: string(out), Outputs: map[string]string{}}
 	var exitErr *exec.ExitError

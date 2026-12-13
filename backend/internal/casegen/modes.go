@@ -160,9 +160,9 @@ func (g *gen) online() {
 	}
 	screen := func(vals map[string]string) []map[string]string {
 		s := subset(g.fold(vals), sc.Fields)
-		s[KeyField] = "ENTER"
+		s[KeyField] = keyOf(vals)
 		seq := []map[string]string{s}
-		if exitKey != "" {
+		if exitKey != "" && s[KeyField] != exitKey {
 			seq = append(seq, map[string]string{KeyField: exitKey})
 		}
 		return seq
@@ -225,6 +225,14 @@ func (g *gen) subprogram() {
 		Params: params(g.nominal), Preconditions: g.dbPreconditions(g.nominal), Expect: Expect{NotTexts: g.errorTexts(), Notes: []string{note}}})
 	for _, r := range g.inputRules() {
 		vs := g.trigger(r)
+		if len(vs) == 0 {
+			pending := "No se encontró automáticamente un valor que cumpla la condición: completá los parámetros a mano."
+			if ref := valueRef(r); ref != "" {
+				pending = "El valor a comparar es " + ref + ", que el programa calcula: completá los parámetros con el valor que toma en este caso."
+			}
+			g.add(Case{Title: fmt.Sprintf("Regla %s (completar)", r.ID), Purpose: describe(r), Kind: "regla", RuleID: r.ID, Line: r.Line,
+				Params: params(g.nominal), Expect: g.expectFor(r), Pending: pending})
+		}
 		for _, v := range vs {
 			g.add(Case{Title: fmt.Sprintf("%s: %s", ruleLabel(r), changedOr(g.nominal, v, fieldsOf(r))), Purpose: describe(r), Kind: "regla",
 				RuleID: r.ID, Line: r.Line, Params: params(v), Expect: g.expectFor(r)})
@@ -433,5 +441,18 @@ func (g *gen) batchScreens(vals map[string]string) []map[string]string {
 	if len(g.a.Screens) == 0 {
 		return nil
 	}
-	return []map[string]string{subset(g.fold(vals), g.a.Screens[0].Fields)}
+	s := subset(g.fold(vals), g.a.Screens[0].Fields)
+	if k := keyOf(vals); k != "ENTER" {
+		s[KeyField] = k
+	}
+	return []map[string]string{s}
+}
+
+// keyOf es la tecla del caso para la pantalla: ENTER salvo que el caso pida otra (*PF-KEY).
+func keyOf(vals map[string]string) string {
+	k := strings.ToUpper(strings.TrimSpace(vals[PFKey]))
+	if k == "" || k == "ENTR" {
+		return "ENTER"
+	}
+	return k
 }

@@ -60,7 +60,7 @@ func (s *Server) Handler(staticDir string) http.Handler {
 func (s *Server) config(w http.ResponseWriter, _ *http.Request) {
 	reply(w, map[string]any{
 		"entorno": s.Engine.Runner.Name(), "formato": s.Engine.Runner.Mode(), "runner": s.Engine.Cfg.Runner,
-		"usuario_por_header": s.UserHeader != "", "raiz": s.Engine.Store.Root, "adabas": s.Engine.Cfg.Adabas.Mode, "en_host": s.Engine.IsHost(),
+		"usuario_por_header": s.UserHeader != "", "raiz": s.Engine.Store.Root, "adabas": s.Engine.Cfg.Adabas.Mode, "en_host": s.Engine.IsHost(), "mide_cobertura": s.Engine.Cfg.Coverage.On(),
 	})
 }
 
@@ -73,6 +73,8 @@ type programSummary struct {
 	LastRun  *engine.Run `json:"ultima_corrida,omitempty"`
 	Warnings int         `json:"advertencias"`
 	Coverage int         `json:"cobertura"`
+	// Measured: porcentaje de reglas ejecutadas en la última corrida que midió cobertura (-1 = nunca se midió)
+	Measured int `json:"cobertura_medida"`
 }
 
 func (s *Server) programs(w http.ResponseWriter, _ *http.Request) {
@@ -96,8 +98,12 @@ func (s *Server) programs(w http.ResponseWriter, _ *http.Request) {
 		if b, err := s.Engine.Baseline(n); err == nil {
 			sum.Baseline = len(b)
 		}
+		sum.Measured = -1
 		if runs, _ := s.Engine.Runs(n); len(runs) > 0 {
 			sum.LastRun = &runs[0]
+			if m, _ := lastMeasured(runs); m != nil {
+				sum.Measured = m.Percent
+			}
 		}
 		out = append(out, sum)
 	}
@@ -146,6 +152,19 @@ type programDetail struct {
 	Driver   string                          `json:"conductor,omitempty"`
 	Coverage casegen.Coverage                `json:"cobertura"`
 	Impact   *engine.Impact                  `json:"impacto,omitempty"`
+	// Measured es la cobertura medida de la última corrida que la midió (MeasuredRun).
+	Measured    *engine.MeasuredCoverage `json:"cobertura_medida,omitempty"`
+	MeasuredRun string                   `json:"cobertura_medida_corrida,omitempty"`
+}
+
+// lastMeasured devuelve la cobertura medida de la corrida más nueva que la midió.
+func lastMeasured(runs []engine.Run) (*engine.MeasuredCoverage, string) {
+	for _, r := range runs {
+		if r.Coverage != nil && r.Coverage.Cases > 0 {
+			return r.Coverage, r.ID
+		}
+	}
+	return nil, ""
 }
 
 func (s *Server) programDetail(p *engine.Program) programDetail {
@@ -154,6 +173,7 @@ func (s *Server) programDetail(p *engine.Program) programDetail {
 	d.Impact, _ = s.Engine.Impact(p.Name)
 	d.Runs, _ = s.Engine.Runs(p.Name)
 	d.Baseline, _ = s.Engine.Baseline(p.Name)
+	d.Measured, d.MeasuredRun = lastMeasured(d.Runs)
 	if p.Analysis.Kind == "subprograma" {
 		d.Driver = casegen.Driver(p.Analysis)
 	}

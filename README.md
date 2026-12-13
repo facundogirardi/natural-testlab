@@ -224,6 +224,14 @@ Si un valor no se puede calcular (por ejemplo, un `VALUE #V-PERIODO(1)` contra u
 
 El analizador entiende los estilos habituales: prefijo `#` o `Ñ`, `REDEFINE` en el nivel estándar (`1 REDEFINE #X`), `DECIDE ... VALUE` contra campos calculados, batch con `INPUT` sin mapa (parámetros por `CMOBJIN`), asignaciones `#X := valor` y máscaras con separadores (`MASK (DD/MM/YYYY)`).
 
+Además:
+
+- **Condiciones completas:** `AND`, `OR` y `NOT` con paréntesis y su precedencia (`IF NOT (#T = 'L' OR #T = 'S') AND #MON < 100`), variables lógicas solas (`IF #FIN`, `IF NOT #FIN`), `¬=`, rangos en `VALUE 1:5`, `IF NO` y `IF NO RECORD FOUND`. Con lógica mixta se arma un caso por cada forma de cumplir la condición.
+- **Comparaciones entre campos de entrada** (`IF #DESDE > #HASTA`): el valor de un campo se elige según el que tiene el otro en el caso.
+- **Teclas de función:** en programas con pantalla, `*PF-KEY` es parte de la entrada del caso: un caso por cada tecla que el programa trata (`PF3`, `PF5`…), uno con Enter (`ENTR`) y uno con una tecla que no trata (para el `NONE`).
+- **Copias de la entrada:** si un campo interno solo recibe el valor de un campo de entrada (`MOVE #ENT-IMP TO #IMP`) y la regla está después de la copia, la regla se prueba cambiando `#ENT-IMP`. En un corte de control (`IF #ANT-COD NE #COD` antes de `MOVE #COD TO #ANT-COD`) no se sigue, porque es el registro anterior.
+- **Registros con formatos binarios:** campos `B` comparados con decimales (`IF #COD-B2 = 17760`) se cargan como `H'4560'`; fechas `D` y horas `T` se graban en el formato interno de Natural en EBCDIC; los `L` como `X'02'`/`X'00'`. Un registro `A` redefinido en parte con campos binarios o empaquetados se arma con los subcampos y un relleno hasta el largo total. Cada `FILLER` tiene su largo (`FILLER`, `FILLER`…) y un nombre repetido en dos grupos va calificado (`#SAL.#COD`).
+
 ## Campos sin validar y casos de robustez
 
 Los casos de arriba prueban **lo que el programa valida**. Además, el testlab revisa cada campo de entrada (work file, pantalla o parámetro) para encontrar **lo que no valida** y lo puede romper:
@@ -241,7 +249,35 @@ En la web, la pestaña **Análisis** muestra la tabla "Campos de entrada y valid
 
 ## Cobertura
 
-Cada programa muestra un porcentaje de cobertura: **reglas con al menos un caso listo para correr** más **campos de entrada sin riesgo o probados con datos inválidos**, sobre el total. Se ve en la lista de programas, en la cabecera del programa (con el detalle de reglas sin casos o con casos a completar) y en el reporte de cada corrida, junto con cuántas reglas se ejercitaron en esa corrida.
+Hay dos cifras: la **estimada**, que sale de leer el fuente (qué reglas tienen un caso armado para dispararlas), y la **medida**, que dice qué reglas ejecutó de verdad el programa al correr los casos. Cuando hay una corrida que midió, la web y el reporte muestran la medida.
+
+### Cobertura medida (lo que ejecutó el programa)
+
+Cada caso corre una **copia instrumentada** del programa: al principio de cada rama (`IF`, `WHEN`, `VALUE`, `NONE`, `IF NO RECORDS FOUND`) se agrega una sonda que graba el id de la regla en un work file (por defecto el 31), y en `ACCEPT`/`REJECT IF` la sonda va antes, con la misma condición:
+
+```natural
+IF #IMPORTE > 1000
+  MOVE 'R2' TO #NTL-COB  /* NTL: cobertura
+  WRITE WORK FILE 31 #NTL-COB
+  ADD #IMPORTE TO #TOTAL
+```
+
+La sonda no cambia lo que hace el programa: solo mueve el id a una variable nueva y la escribe. Al terminar la corrida, la cobertura medida dice qué reglas ejecutó al menos un caso, cuáles **ningún caso ejecutó** (faltan casos o datos para llegar ahí) y qué casos pasaron por cada regla. Incluye las reglas internas, que la estimada no puede cubrir.
+
+Detalles del armado de la copia:
+
+- Una rama que empieza en la misma línea que la condición (`IF #A = 0 ESCAPE TOP`, `VALUE 'X' IF ...`, `NONE VALUES IGNORE`) se parte en dos líneas para poner la sonda en el medio.
+- En **modo reporte** la sonda va dentro del `DO ... DOEND`; si el `IF` toma una sola sentencia simple, se arma el `DO ... DOEND` alrededor. Si no hay `DEFINE DATA`, la variable se define con `RESET #NTL-COB (A8)` al principio.
+- Las **referencias por número de línea** (`*ISN(0249)`, `CAMPO (0270)`, `ESCAPE BOTTOM (0310)`, `*TIMD(0612)`, `IF *ERROR-LINE = (0356)`) son la línea física del fuente: al insertar líneas, la copia las renumera para que sigan apuntando a la misma sentencia. Con Adabas simulado, el `*ISN` de un `STORE` simulado pasa a ser el número de operación de la simulación.
+- Lo que no se puede medir sin cambiar el programa (por ejemplo, un `IF` de modo reporte cuya única sentencia es otro `IF`) queda **sin sonda**, con el motivo, y no cuenta ni como ejecutado ni como no ejecutado.
+
+En el mainframe la copia se cataloga en la librería de prueba (`zowe.libreria_simulada`, la misma de la copia con Adabas simulado: si el programa graba, una sola copia lleva las dos cosas) y el job hace `LOGON` a esa librería. `ntl preparar` deja la copia en la carpeta de cada caso (`PROGRAMA-COBERTURA.NSP` o `PROGRAMA-SIMULADO.NSP`). El work file de las sondas no es una salida del programa: no se verifica ni se compara con la línea base. Con un runner local que no corre la copia, la corrida dice "sin medir". Se apaga con `"cobertura": { "medir": false }` en `ntl.json`.
+
+### Cobertura estimada
+
+Cada programa muestra un porcentaje de cobertura estimada: **reglas con al menos un caso listo para correr** más **campos de entrada sin riesgo o probados con datos inválidos**, sobre el total. Se ve en la lista de programas, en la cabecera del programa (con el detalle de reglas sin casos o con casos a completar) y en el reporte de cada corrida, junto con cuántas reglas se ejercitaron en esa corrida.
+
+Las **reglas internas** dependen de datos que calcula el programa (acumulados, marcas, resultados de un `CALLNAT`, variables de sistema como `*DEVICE`): no hay un valor de entrada que se pueda elegir para cumplirlas, así que no generan casos propios; se listan aparte y se verifican con la corrida (los casos de lote y los nominales suelen pasar por ellas). Por eso se muestran dos cifras: la cobertura total y la de **lo que se controla desde la entrada** (sin las internas).
 
 ## Impacto de un cambio de fuente
 
@@ -327,7 +363,7 @@ Cuándo conviene grabar de verdad: cuando el caso depende de volver a leer lo qu
 
 Lo que no se puede simular da error en vez de grabar: programas en modo reporte (sin `DEFINE DATA`) y un `STORE`/`UPDATE` en la misma línea que otra sentencia (`IF ... STORE X`).
 
-En el mainframe la copia simulada se cataloga en una librería de prueba (`zowe.libreria_simulada`) y el job hace `LOGON` a esa librería.
+En el mainframe la copia simulada se cataloga en una librería de prueba (`zowe.libreria_simulada`) y el job hace `LOGON` a esa librería. La misma copia lleva las sondas de la cobertura medida (ver Cobertura).
 
 ## Precondiciones de Adabas
 
@@ -444,7 +480,7 @@ Ejecuta un programa local por caso con las variables `NTL_PROGRAMA`, `NTL_CASO`,
 ntl calibrar CARPETA [-v]
 ```
 
-Analiza **todos** los programas y subprogramas de una carpeta (por ejemplo, el repositorio de fuentes del equipo, buscando las data areas en toda la carpeta) y resume qué tan bien los entiende: tipos, programas sin reglas o sin entradas detectadas, casos a completar, campos con riesgo, programas que graban en Adabas y cuántos se pueden simular, data areas que faltan, y las advertencias más comunes (con `-v`, un ejemplo de cada una y el detalle por programa). Sirve para encontrar los patrones que el analizador todavía no reconoce.
+Analiza **todos** los programas y subprogramas de una carpeta (por ejemplo, el repositorio de fuentes del equipo, buscando las data areas en toda la carpeta) y resume qué tan bien los entiende: tipos, programas sin reglas o sin entradas detectadas, casos a completar, campos con riesgo, programas que graban en Adabas y cuántos se pueden simular, data areas que faltan, y las advertencias más comunes (con `-v`, un ejemplo de cada una y el detalle por programa). Además **arma las entradas de cada caso en texto y en EBCDIC** (lo mismo que haría una corrida o `ntl preparar`) y muestra los errores agrupados, y mide la **cobertura** de todos los programas: total y sin las reglas internas, programas al 100%, reglas sin casos o solo con casos a completar (por tipo y origen) y por qué quedan casos a completar. También arma la **copia de prueba** de cada programa (con sondas de cobertura y, si graba, con Adabas simulado), cuenta cuántas reglas se pueden medir y **controla cada copia**: que el analizador encuentre en ella las mismas reglas que en el original y que cada referencia por número de línea siga apuntando al mismo tipo de sentencia. Termina con código 1 si el analizador falla o si algún caso no se puede armar. Sirve para encontrar los patrones que el analizador todavía no reconoce.
 
 **Solo lee y muestra estadísticas por pantalla**: no guarda nada ni lo envía a ningún lado. Corrélo en tu máquina, sobre tu copia de los fuentes.
 
@@ -473,12 +509,14 @@ ntl servir                                              interfaz web (http://127
   "zowe": { "...": "ver Ejecutar en el mainframe" },
   "online": { "delimitador": ",", "prefijo_tecla": "%K" },
   "adabas": { "modo": "simulado", "work_file_simulacion": 32 },
+  "cobertura": { "medir": true, "work_file": 31 },
   "mascaras": ["\\b\\d{2}/\\d{2}/\\d{2,4}\\b", "\\b\\d{2}:\\d{2}(:\\d{2})?\\b", "\\bPAGE\\s+\\d+\\b"]
 }
 ```
 
 - `online`: cómo se arma `CMOBJIN` para los online. **Hay que validarlo en cada instalación** (parámetros `ID`, `CF`, `IM=D`, la tecla de salida).
 - `adabas.modo`: `simulado` (por defecto) o `real`. `work_file_simulacion`: dónde queda la captura (que el programa no lo use).
+- `cobertura.medir`: `true` (por defecto) corre la copia instrumentada para medir qué reglas se ejecutan; `work_file`: dónde graban las sondas (si el programa ya lo usa, se toma el primero libre bajando desde el 31).
 - `mascaras`: expresiones regulares de lo que cambia en cada corrida (fecha, hora, página, JOBID). Se reemplazan antes de comparar con la línea base.
 
 Variables de entorno de `ntl servir`: `NTL_RAIZ`, `HOST` (por defecto `127.0.0.1`), `PORT` (por defecto `8080`), `STATIC_DIR` (la web compilada), `USER_HEADER` (ver Seguridad).
@@ -552,6 +590,7 @@ La imagen trae la Zowe CLI y el simulador. Para el runner `zowe`, montá tu conf
 - Los casos cubren cada validación, sus límites y cada condición por separado, no todas las combinaciones posibles entre validaciones distintas.
 - Las validaciones contra valores que calcula el programa (vectores, fechas del sistema) quedan a completar.
 - La copia con Adabas simulado se genera con `COMPRESS` + `WRITE WORK FILE`: catalogala una vez en la librería de prueba de tu instalación para validarla antes de confiar en ella.
+- La copia instrumentada se controla con el analizador (mismas reglas, mismas referencias), no con el compilador de Natural: el primer catalogado en la librería de prueba es la validación final.
 
 ## Desarrollo
 

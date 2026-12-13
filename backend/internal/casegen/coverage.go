@@ -213,7 +213,9 @@ func evalMask(c natural.Comparison, v string, f *natural.Field) (bool, bool) {
 	if !ok {
 		return false, false
 	}
-	if f != nil && isNumericFormat(f.Format) && f.Decimals == 0 && allDigits(strings.TrimSpace(v)) && f.Length > 0 {
+	if rest, raw := strings.CutPrefix(v, codec.RawPrefix); raw {
+		v = rest
+	} else if f != nil && isNumericFormat(f.Format) && f.Decimals == 0 && allDigits(strings.TrimSpace(v)) && f.Length > 0 {
 		v = padNum(strings.TrimSpace(v), f.Length)
 	}
 	res, ok := maskMatch(toks, v)

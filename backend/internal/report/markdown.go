@@ -3,6 +3,8 @@ package report
 import (
 	"fmt"
 	"io"
+	"sort"
+	"strconv"
 	"strings"
 
 	"natural-testlab/internal/compare"
@@ -124,10 +126,15 @@ func markdown(w io.Writer, e *engine.Engine, prog, runID, base string, links map
 	if len(cv.RulesUncovered) > 0 {
 		fmt.Fprintf(&b, "- **Reglas sin casos:** %s\n", strings.Join(cv.RulesUncovered, ", "))
 	}
+	if len(cv.RulesInternal) > 0 {
+		fmt.Fprintf(&b, "- **Reglas internas** (dependen de datos que calcula el programa: acumulados, marcas, CALLNAT, variables de sistema; se verifican con la corrida): %s\n", strings.Join(cv.RulesInternal, ", "))
+		fmt.Fprintf(&b, "- **Cobertura de lo que se controla desde la entrada:** %d%%\n", cv.PercentInput)
+	}
 	fmt.Fprintf(&b, "- **Campos de entrada:** %d, %d sin riesgo (validados o que el programa solo copia)\n", cv.Fields, cv.FieldsSafe)
 	if len(cv.FieldsUntested) > 0 {
 		fmt.Fprintf(&b, "- **Campos sin validar y sin caso de robustez:** %s\n", strings.Join(cv.FieldsUntested, ", "))
 	}
+	measured(&b, run.Coverage)
 	if risk := a.Unvalidated(); len(risk) > 0 {
 		b.WriteString("\n**Campos que el programa no valida** (se prueban con casos de robustez):\n\n| Campo | Formato | Origen | Riesgo |\n|---|---|---|---|\n")
 		for _, f := range risk {
@@ -214,6 +221,39 @@ func markdown(w io.Writer, e *engine.Engine, prog, runID, base string, links map
 		v.Generated.Format("02/01/2006 15:04:05"))
 	_, err = io.WriteString(w, b.String())
 	return err
+}
+
+// measured escribe la cobertura medida con las sondas de la copia instrumentada.
+func measured(b *strings.Builder, m *engine.MeasuredCoverage) {
+	if m == nil {
+		return
+	}
+	b.WriteString("\n### Cobertura medida (lo que ejecutó el programa)\n\n")
+	if m.Cases == 0 {
+		b.WriteString("- **Sin medir:** ningún caso devolvió el work file de las sondas; la corrida no usó la copia instrumentada (o el entorno no la ejecuta). El porcentaje de arriba es el estimado a partir del fuente.\n")
+		return
+	}
+	fmt.Fprintf(b, "- **Reglas ejecutadas:** %d de %d con sonda (**%d%%**), %d%% de todas las reglas · medido en %d caso(s)\n",
+		len(m.Executed), m.Probed, m.Percent, m.PercentAll, m.Cases)
+	if len(m.NotExecuted) > 0 {
+		fmt.Fprintf(b, "- **Reglas que ningún caso ejecutó:** %s\n", strings.Join(m.NotExecuted, ", "))
+	}
+	if len(m.Unmeasurable) > 0 {
+		ids := make([]string, 0, len(m.Unmeasurable))
+		for id := range m.Unmeasurable {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ruleNum(ids[i]) < ruleNum(ids[j]) })
+		b.WriteString("- **Reglas sin sonda** (no se pudo medir sin cambiar el programa):\n")
+		for _, id := range ids {
+			fmt.Fprintf(b, "  - %s: %s\n", id, m.Unmeasurable[id])
+		}
+	}
+}
+
+func ruleNum(id string) int {
+	n, _ := strconv.Atoi(strings.TrimPrefix(id, "R"))
+	return n
 }
 
 func icon(s string) string {

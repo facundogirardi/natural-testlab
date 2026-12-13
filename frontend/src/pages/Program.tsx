@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate, prog as progUrl } from "../api";
-import type { Analysis, Case, Config, Coverage, Field, Impact, Plan, PreconditionsPlan, ProgramDetail, Run, Verification } from "../types";
+import type { Analysis, Case, Config, Coverage, Field, Impact, MeasuredCoverage, Plan, PreconditionsPlan, ProgramDetail, Run, Verification } from "../types";
+import {
+  coverageSegments, Empty, measuredSegments, Icon, KIND, KindTag, Legend, Notice, RunMini, Search, Segmented, SourceTag, StackedBar, Stat,
+  StatusBadge, TYPE_ICON, TYPE_LABEL,
+} from "../components/UI";
 import CaseEditor from "./CaseEditor";
 
-const KIND_LABEL: Record<string, string> = {
-  nominal: "Camino normal", regla: "Regla", limite: "Límite", vacio: "Vacío", lote: "Lote", precondicion: "Precondición", salida: "Salida",
-};
+type CaseFilter = "todos" | "listos" | "completar" | "sin-base" | "fallaron" | string;
 
 export default function ProgramPage({ prog, tab, config }: { prog: string; tab: string; config: Config | null }) {
   const [p, setP] = useState<ProgramDetail | null>(null);
@@ -20,11 +22,11 @@ export default function ProgramPage({ prog, tab, config }: { prog: string; tab: 
     api.get<ProgramDetail>(progUrl(prog)).then((d) => { setP(d); setError(""); }).catch((e: Error) => setError(e.message));
   useEffect(() => { load(); }, [prog]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (error) return <p className="error">{error}</p>;
+  if (error && !p) return <Notice kind="bad">{error}</Notice>;
   if (!p) return <p className="muted">Cargando…</p>;
   const a = p.analisis;
   const writes = a.adabas.some((d) => ["STORE", "UPDATE", "DELETE"].includes(d.sentencia));
-  const base = (tab: string) => `#/p/${encodeURIComponent(prog)}/${tab}`;
+  const base = (t: string) => `#/p/${encodeURIComponent(prog)}/${t}`;
 
   async function run(ids: string[], hostOK = false) {
     if (!hostOK && writes && adabas === "real" && !confirm("Los casos van a GRABAR en Adabas de verdad (STORE/UPDATE/DELETE). ¿Seguro?")) return;
@@ -57,284 +59,469 @@ export default function ProgramPage({ prog, tab, config }: { prog: string; tab: 
     try { await api.del(`${progUrl(prog)}/casos/${c.id}`); load(); } catch (e) { setError((e as Error).message); }
   }
 
-  const toggle = (id: string) => {
-    const s = new Set(selected);
-    if (s.has(id)) s.delete(id); else s.add(id);
-    setSelected(s);
-  };
-
   const runnable = p.casos.filter((c) => !c.pendiente);
+  const pending = p.casos.length - runnable.length;
   const lastRun = p.corridas[0];
-  const lastStatus = new Map((lastRun?.resultados ?? []).map((r) => [r.caso, r.estado]));
+  const withBase = Object.keys(p.linea_base).length;
+  const risky = a.campos_entrada?.filter((f) => f.riesgo) ?? [];
 
   return (
     <section>
-      {plan && (
-        <div className="modal-back" onClick={() => setPlan(null)}>
-          <div className="modal" role="dialog" aria-modal="true" aria-label="Plan de ejecución en el mainframe" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <h2>Ejecutar en el mainframe</h2>
-              <button className="link" onClick={() => setPlan(null)} aria-label="Cerrar">✕</button>
-            </div>
-            <p className="small">
-              Se van a crear y someter <b>{plan.data.casos.filter((c) => !c.omitido).length}</b> job(s) en <b>{plan.data.entorno}</b>, uno por caso.
-              {writes && <> Adabas: <b>{adabas === "real" ? "REAL (graba en la base)" : "simulado"}</b>.</>}
-              {" "}Revisá los datasets y el JCL antes de confirmar.
-            </p>
-            <table className="small">
-              <thead><tr><th>Caso</th><th>Entradas que se suben</th><th>Salidas que se crean</th></tr></thead>
-              <tbody>
-                {plan.data.casos.map((c) => (
-                  <tr key={c.caso}>
-                    <td className="mono">{c.caso}</td>
-                    {c.omitido ? <td colSpan={2} className="muted">{c.omitido}</td> : <>
-                      <td>{(c.entradas ?? []).map((f) => <div key={f.dd} className="mono">{f.que.split(" → ")[1] ?? f.dd}</div>)}</td>
-                      <td>{(c.salidas ?? []).map((f) => <div key={f.dd} className="mono">{f.que.split(" → ")[1] ?? f.dd}</div>)}</td>
-                    </>}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {plan.data.casos.find((c) => c.jcl) && (
-              <details open>
-                <summary className="small"><b>JCL del caso {plan.data.casos.find((c) => c.jcl)!.caso}</b> (los demás son iguales con sus datasets)</summary>
-                <pre className="mono small">{plan.data.casos.find((c) => c.jcl)!.jcl}</pre>
-              </details>
-            )}
-            <div className="modal-foot">
-              <button onClick={() => setPlan(null)}>Cancelar</button>
-              <button className="primary" onClick={() => run(plan.ids, true)} disabled={running}>Confirmar y ejecutar en el mainframe</button>
-            </div>
-          </div>
-        </div>
-      )}
+      {plan && <HostPlan plan={plan} writes={writes} adabas={adabas} running={running} onCancel={() => setPlan(null)} onConfirm={() => run(plan.ids, true)} />}
+
       <div className="page-head">
         <div>
-          <a className="small" href="#/">← Programas</a>
-          <h1><span className="mono">{p.programa}</span> <span className="tag">{a.tipo}</span></h1>
-          <p className="muted small">
-            {p.cobertura && <span title={coverageTitle(p.cobertura)}>cobertura <b>{p.cobertura.porcentaje}%</b> ({p.cobertura.reglas_cubiertas}/{p.cobertura.reglas} reglas, {p.cobertura.campos_sin_riesgo}/{p.cobertura.campos} campos sin riesgo{p.cobertura.campos_sin_validar?.length ? `, ${p.cobertura.campos_sin_validar.length} con riesgo` : ""}) · </span>}
-            {a.lineas} líneas · fuente {p.archivos_fuente.join(", ")} · SHA-256 <span className="mono">{p.fuente_sha256.slice(0, 12)}</span>
+          <a className="crumb" href="#/"><Icon name="back" size={14} /> Programas</a>
+          <h1>
+            <span className={`prog-icon ${a.tipo}`}><Icon name={TYPE_ICON[a.tipo] ?? "file"} size={18} /></span>
+            <span className="mono">{p.programa}</span>
+            <span className="tag tag-type" title={a.tipo_motivo}>{TYPE_LABEL[a.tipo] ?? a.tipo}</span>
+          </h1>
+          <p className="lead small">
+            {a.lineas} líneas · {p.archivos_fuente.join(", ")} · versión <span className="mono">{p.fuente_sha256.slice(0, 10)}</span>
           </p>
         </div>
         <div className="actions">
           {writes && (
-            <label className="check" title="Por defecto la prueba simula las grabaciones: no toca la base.">
-              Adabas:
+            <label className="check" style={{ margin: 0 }} title="Por defecto la prueba simula las grabaciones: no toca la base.">
+              <Icon name="db" size={15} /> Adabas
               <select value={adabas} onChange={(e) => setAdabas(e.target.value as "simulado" | "real")}>
                 <option value="simulado">simulado (no graba)</option>
                 <option value="real">real (graba en la base)</option>
               </select>
             </label>
           )}
-          <button onClick={() => run([])} disabled={running || runnable.length === 0} className="primary">
-            {running ? "Ejecutando…" : `▶ Ejecutar todos (${runnable.length})`}
-          </button>
           {selected.size > 0 && (
-            <button onClick={() => run([...selected])} disabled={running}>▶ Ejecutar seleccionados ({selected.size})</button>
+            <button onClick={() => run([...selected])} disabled={running}><Icon name="play" size={14} /> Ejecutar {selected.size} seleccionado{selected.size > 1 ? "s" : ""}</button>
           )}
+          <button onClick={() => run([])} disabled={running || runnable.length === 0} className="primary">
+            <Icon name="play" size={14} /> {running ? "Ejecutando…" : `Ejecutar todos (${runnable.length})`}
+          </button>
         </div>
       </div>
 
+      {error && <Notice kind="bad">{error}</Notice>}
+
+      <div className="stats">
+        {p.cobertura_medida ? (
+          <MeasuredStat m={p.cobertura_medida} runUrl={`#/p/${encodeURIComponent(prog)}/corrida/${p.cobertura_medida_corrida}`} estimated={p.cobertura?.porcentaje} />
+        ) : p.cobertura && <CoverageStat c={p.cobertura} measures={!!config?.mide_cobertura} />}
+        <Stat label="Casos de prueba" icon="file" note={
+          <>{withBase} con línea base{pending > 0 && <> · <span className="pending">{pending} a completar</span></>}</>
+        }>
+          <span className="stat-value">{p.casos.length} <small>{runnable.length} listos</small></span>
+          <StackedBar thin segments={[
+            { value: withBase, cls: "seg-good", label: "Con línea base" },
+            { value: runnable.length - withBase, cls: "seg-new", label: "Sin línea base" },
+            { value: pending, cls: "seg-warn", label: "A completar" },
+          ]} />
+        </Stat>
+        <Stat label="Última corrida" icon="play" note={lastRun ? <a href={`#/p/${encodeURIComponent(prog)}/corrida/${lastRun.id}`}>{fmtDate(lastRun.inicio)} · ver detalle</a> : "Todavía no se ejecutó"}>
+          {lastRun ? (
+            <>
+              <span className="stat-value" style={{ fontSize: "1.4rem" }}><RunMini s={lastRun.resumen} /></span>
+              <StackedBar thin segments={[
+                { value: lastRun.resumen.paso, cls: "seg-good", label: "Pasaron" },
+                { value: lastRun.resumen.fallo + lastRun.resumen.error, cls: "seg-bad", label: "Fallaron" },
+                { value: lastRun.resumen.nuevo, cls: "seg-new", label: "Nuevos" },
+                { value: lastRun.resumen.omitido, cls: "seg-neutral", label: "Omitidos" },
+              ]} />
+            </>
+          ) : <span className="stat-value faint">—</span>}
+        </Stat>
+        <Stat label="Campos de entrada" icon="shield" note={risky.length ? <>Con riesgo: <span className="mono">{risky.map((f) => f.campo).join(", ")}</span></> : "Ninguno con riesgo: todos validados o solo copiados"}>
+          <span className="stat-value">{a.campos_entrada?.length ?? 0} {risky.length > 0 && <small className="pending">▲ {risky.length} sin validar</small>}</span>
+        </Stat>
+      </div>
+
       {a.advertencias.length > 0 && (
-        <div className="warn-box">
-          <b>▲ Advertencias del análisis</b>
-          <ul>{a.advertencias.map((w, i) => <li key={i}>{w}</li>)}</ul>
-        </div>
+        <Notice kind="warn">
+          <details>
+            <summary><b>{a.advertencias.length} advertencia{a.advertencias.length > 1 ? "s" : ""} del análisis</b> <span className="muted">— cosas que el testlab no pudo resolver solo</span></summary>
+            <ul>{a.advertencias.map((w, i) => <li key={i}>{w}</li>)}</ul>
+          </details>
+        </Notice>
       )}
 
       {p.impacto && p.impacto.fuente_nueva === p.fuente_sha256 && <ImpactView im={p.impacto} />}
 
       <nav className="tabs">
-        <a className={tab === "casos" ? "active" : ""} href={base("casos")}>Casos ({p.casos.length})</a>
-        <a className={tab === "analisis" ? "active" : ""} href={base("analisis")}>Análisis</a>
-        <a className={tab === "corridas" ? "active" : ""} href={base("corridas")}>Corridas ({p.corridas.length})</a>
-        <a className={tab === "fuente" ? "active" : ""} href={base("fuente")}>Datos</a>
+        <a className={tab === "casos" ? "active" : ""} href={base("casos")}>Casos <span className="count">{p.casos.length}</span></a>
+        <a className={tab === "analisis" ? "active" : ""} href={base("analisis")}>Qué hace el programa <span className="count">{a.reglas.length} reglas</span></a>
+        <a className={tab === "corridas" ? "active" : ""} href={base("corridas")}>Corridas <span className="count">{p.corridas.length}</span></a>
+        <a className={tab === "fuente" ? "active" : ""} href={base("fuente")}>Datos (DEFINE DATA)</a>
       </nav>
 
       {tab === "casos" && (
-        <>
-          <div className="toolbar">
-            <button onClick={() => setEditing("nuevo")}>+ Nuevo caso</button>
-            <button onClick={regenerate}>↻ Volver a analizar</button>
-            <span className="muted small">
-              {Object.keys(p.linea_base).length} de {p.casos.length} casos con línea base.
-            </span>
-          </div>
-          <div className="card table-wrap">
-            <table>
-              <thead>
-                <tr><th></th><th>Caso</th><th>Qué prueba</th><th>Esperado</th><th>Línea base</th><th>Último resultado</th><th></th></tr>
-              </thead>
-              <tbody>
-                {p.casos.map((c) => {
-                  const b = p.linea_base[c.id];
-                  const st = lastStatus.get(c.id);
-                  return (
-                    <tr key={c.id}>
-                      <td><input type="checkbox" disabled={!!c.pendiente} checked={selected.has(c.id)} onChange={() => toggle(c.id)} aria-label={`Seleccionar ${c.id}`} /></td>
-                      <td className="nowrap">
-                        <b className="mono">{c.id}</b> <span className="tag">{KIND_LABEL[c.tipo] ?? c.tipo}</span>
-                        {c.origen !== "generado" && <span className="tag tag-edit">{c.origen}</span>}
-                        {c.adabas_real && <span className="tag tag-real" title={c.adabas_motivo}>graba en Adabas</span>}
-                      </td>
-                      <td>
-                        <div className="strong">{c.titulo}</div>
-                        <div className="muted small">{c.que_prueba}</div>
-                        {c.pendiente && <div className="pending small">▲ A completar: {c.pendiente}</div>}
-                        {c.precondiciones?.map((pc, i) => <div key={i} className="small">◆ Precondición: {pc}</div>)}
-                      </td>
-                      <td className="small"><ExpectSummary c={c} /></td>
-                      <td className="small nowrap">{b ? <>✔ {b.aprobado_por}<br /><span className="muted">{fmtDate(b.fecha)}</span></> : <span className="muted">sin línea base</span>}</td>
-                      <td className="small nowrap">{st ? <span className={`st-text st-${st.toLowerCase()}`}>{st}</span> : <span className="muted">—</span>}</td>
-                      <td className="nowrap">
-                        <button className="link" onClick={() => setEditing(c)}>Editar</button>
-                        <button className="link danger" onClick={() => remove(c)}>Borrar</button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </>
+        <CasesView p={p} selected={selected} setSelected={setSelected} onEdit={setEditing} onRemove={remove} onRegenerate={regenerate} />
       )}
-
-      {tab === "analisis" && <AnalysisView a={a} driver={p.conductor} />}
+      {tab === "analisis" && <AnalysisView a={a} driver={p.conductor} measured={p.cobertura_medida} />}
       {tab === "analisis" && a.adabas.some((d) => ["READ", "FIND", "GET", "HISTOGRAM"].includes(d.sentencia)) && <PreconditionsView prog={p.programa} host={!!config?.en_host} />}
       {tab === "fuente" && <DataView fields={a.datos.campos} missing={a.datos.data_areas_faltantes} />}
-
-      {tab === "corridas" && (
-        <div className="card table-wrap">
-          {p.corridas.length === 0 ? <p className="muted">Todavía no se ejecutó ninguna prueba.</p> : (
-            <table>
-              <thead><tr><th>Corrida</th><th>Entorno</th><th className="num">Casos</th><th>Resultado</th><th>Línea base</th></tr></thead>
-              <tbody>
-                {p.corridas.map((r) => {
-                  const ap = r.aprobaciones?.[r.aprobaciones.length - 1];
-                  return (
-                    <tr key={r.id} className="clickable" onClick={() => (location.hash = `#/p/${encodeURIComponent(prog)}/corrida/${r.id}`)}>
-                      <td><a className="mono" href={`#/p/${encodeURIComponent(prog)}/corrida/${r.id}`}>{r.id}</a><div className="muted small">{fmtDate(r.inicio)}</div></td>
-                      <td className="small">{r.entorno} · {r.formato}{r.fuente_sha256 !== p.fuente_sha256 && <div className="muted">con otra versión del fuente</div>}</td>
-                      <td className="num">{r.resumen.total}</td>
-                      <td className="small">✔ {r.resumen.paso} · ✖ {r.resumen.fallo + r.resumen.error} · ● {r.resumen.nuevo}{r.resumen.omitido > 0 && ` · – ${r.resumen.omitido}`}</td>
-                      <td className="small">{ap?.decision === "aprobado" ? `✔ fijada por ${ap.por}` : <span className="muted">—</span>}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-      )}
+      {tab === "corridas" && <RunsView p={p} />}
 
       {config && tab === "casos" && config.runner === "comando" && (
-        <p className="muted small">Entorno de ejecución: comando local ({config.entorno}). Para ejecutar en el mainframe, configurá <span className="mono">runner: "zowe"</span> en ntl.json.</p>
+        <p className="hint">Se ejecuta con un comando local ({config.entorno}). Para ejecutar en el mainframe, configurá <code>runner: "zowe"</code> en ntl.json.</p>
       )}
 
       {editing && (
-        <CaseEditor
-          prog={prog}
-          analysis={a}
-          initial={editing === "nuevo" ? null : editing}
-          onClose={() => setEditing(null)}
-          onSaved={() => { setEditing(null); load(); }}
-        />
+        <CaseEditor prog={prog} analysis={a} initial={editing === "nuevo" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />
       )}
     </section>
+  );
+}
+
+// ---------- cobertura ----------
+
+function MeasuredStat({ m, runUrl, estimated }: { m: MeasuredCoverage; runUrl: string; estimated?: number }) {
+  const segs = measuredSegments(m);
+  return (
+    <Stat label="Cobertura medida" icon="check" note={
+      <>Reglas que el programa <b>ejecutó de verdad</b> en <a href={runUrl}>la última corrida con sondas</a> ({m.casos_medidos} casos). Estimada a partir del fuente: {estimated ?? "—"}%.</>
+    }>
+      <span className="stat-value" title="Reglas ejecutadas por al menos un caso / reglas con sonda">{m.porcentaje}% <small>{m.ejecutadas.length}/{m.con_sonda} reglas</small></span>
+      <StackedBar segments={segs} />
+      <Legend segments={segs.filter((s) => s.value > 0)} />
+    </Stat>
+  );
+}
+
+function CoverageStat({ c, measures }: { c: Coverage; measures: boolean }) {
+  const segs = coverageSegments(c);
+  const internal = c.reglas_internas?.length ?? 0;
+  return (
+    <Stat label="Cobertura estimada" icon="check" note={
+      <>
+        {internal > 0
+          ? <>Sin las {internal} reglas internas: <b>{c.porcentaje_entrada}%</b> de lo que se controla desde la entrada. </>
+          : "Reglas con caso listo + campos validados o probados. "}
+        {measures ? "Se mide de verdad al correr los casos con la copia instrumentada." : "La medición real está apagada (cobertura.medir en ntl.json)."}
+      </>
+    }>
+      <span className="stat-value" title={coverageTitle(c)}>{c.porcentaje}% <small>{c.reglas_cubiertas}/{c.reglas} reglas</small></span>
+      <StackedBar segments={segs} title={coverageTitle(c)} />
+      <Legend segments={segs.filter((s) => s.value > 0)} />
+    </Stat>
+  );
+}
+
+function coverageTitle(c: Coverage): string {
+  const out = ["Reglas con caso listo + campos de entrada validados o probados con datos inválidos."];
+  if (c.reglas_pendientes?.length) out.push(`Con casos por completar: ${c.reglas_pendientes.join(", ")}`);
+  if (c.reglas_sin_casos?.length) out.push(`Sin casos: ${c.reglas_sin_casos.join(", ")}`);
+  if (c.reglas_internas?.length) out.push(`Internas (dependen de datos que calcula el programa; se verifican con la corrida): ${c.reglas_internas.join(", ")}`);
+  if (c.campos_sin_validar?.length) out.push(`Campos sin validar: ${c.campos_sin_validar.join(", ")}`);
+  return out.join("\n");
+}
+
+// ---------- casos ----------
+
+function CasesView({ p, selected, setSelected, onEdit, onRemove, onRegenerate }: {
+  p: ProgramDetail; selected: Set<string>; setSelected: (s: Set<string>) => void;
+  onEdit: (c: Case | "nuevo") => void; onRemove: (c: Case) => void; onRegenerate: () => void;
+}) {
+  const [filter, setFilter] = useState<CaseFilter>("todos");
+  const [q, setQ] = useState("");
+  const lastRun = p.corridas[0];
+  const lastStatus = new Map((lastRun?.resultados ?? []).map((r) => [r.caso, r.estado]));
+  const kinds = [...new Set(p.casos.map((c) => c.tipo))];
+
+  const match = (c: Case) => {
+    switch (filter) {
+      case "todos": break;
+      case "listos": if (c.pendiente) return false; break;
+      case "completar": if (!c.pendiente) return false; break;
+      case "sin-base": if (c.pendiente || p.linea_base[c.id]) return false; break;
+      case "fallaron": { const s = lastStatus.get(c.id); if (s !== "FALLO" && s !== "ERROR") return false; break; }
+      default: if (c.tipo !== filter) return false;
+    }
+    const t = q.trim().toLowerCase();
+    return !t || `${c.id} ${c.titulo} ${c.que_prueba}`.toLowerCase().includes(t);
+  };
+  const shown = p.casos.filter(match);
+  const toggle = (id: string) => {
+    const s = new Set(selected);
+    if (s.has(id)) s.delete(id); else s.add(id);
+    setSelected(s);
+  };
+  const selectable = shown.filter((c) => !c.pendiente);
+  const allOn = selectable.length > 0 && selectable.every((c) => selected.has(c.id));
+  const failed = p.casos.filter((c) => ["FALLO", "ERROR"].includes(lastStatus.get(c.id) ?? "")).length;
+
+  return (
+    <>
+      <div className="toolbar">
+        <Segmented<CaseFilter> value={filter} onChange={setFilter} options={[
+          { value: "todos", label: "Todos", count: p.casos.length },
+          { value: "listos", label: "Listos", count: p.casos.filter((c) => !c.pendiente).length },
+          { value: "completar", label: "A completar", count: p.casos.filter((c) => c.pendiente).length },
+          { value: "sin-base", label: "Sin línea base", count: p.casos.filter((c) => !c.pendiente && !p.linea_base[c.id]).length },
+          ...(failed ? [{ value: "fallaron", label: "Fallaron", count: failed }] : []),
+        ]} />
+        <select value={kinds.includes(filter) ? filter : ""} onChange={(e) => setFilter(e.target.value || "todos")} aria-label="Filtrar por tipo de caso">
+          <option value="">Todos los tipos</option>
+          {kinds.map((k) => <option key={k} value={k}>{KIND[k]?.label ?? k}</option>)}
+        </select>
+        <Search value={q} onChange={setQ} placeholder="Buscar en los casos" />
+        <span className="grow" />
+        <button onClick={() => onEdit("nuevo")}><Icon name="plus" size={14} /> Nuevo caso</button>
+        <button onClick={onRegenerate} title="Vuelve a leer el fuente y regenera los casos automáticos"><Icon name="refresh" size={14} /> Volver a analizar</button>
+      </div>
+
+      <div className="card flush table-wrap">
+        {shown.length === 0 ? <Empty icon="search" title="No hay casos con este filtro" /> : (
+          <table>
+            <thead>
+              <tr>
+                <th style={{ width: 32 }}>
+                  <input type="checkbox" checked={allOn} aria-label="Seleccionar todos los visibles"
+                    onChange={() => { const s = new Set(selected); selectable.forEach((c) => (allOn ? s.delete(c.id) : s.add(c.id))); setSelected(s); }} />
+                </th>
+                <th>Caso</th>
+                <th>Qué prueba</th>
+                <th>Qué se espera</th>
+                <th>Línea base</th>
+                <th>Último resultado</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((c) => {
+                const b = p.linea_base[c.id];
+                const st = lastStatus.get(c.id);
+                return (
+                  <tr key={c.id} className={c.pendiente ? "is-pending" : ""}>
+                    <td><input type="checkbox" disabled={!!c.pendiente} checked={selected.has(c.id)} onChange={() => toggle(c.id)} aria-label={`Seleccionar ${c.id}`} /></td>
+                    <td className="nowrap">
+                      <div className="stack" style={{ gap: "0.3rem", alignItems: "flex-start" }}>
+                        <b className="mono">{c.id}</b>
+                        <KindTag kind={c.tipo} />
+                        {c.origen !== "generado" && <span className="tag tag-edit">{c.origen}</span>}
+                        {c.adabas_real && <span className="tag tag-real" title={c.adabas_motivo}>graba en Adabas</span>}
+                      </div>
+                    </td>
+                    <td style={{ maxWidth: 520 }}>
+                      <div className="strong">{c.titulo}</div>
+                      <div className="muted small">{c.que_prueba}</div>
+                      {c.pendiente && <div className="pending small" style={{ marginTop: 4 }}>▲ <b>A completar:</b> {c.pendiente}</div>}
+                      {c.precondiciones?.map((pc, i) => <div key={i} className="small" style={{ marginTop: 4 }}><Icon name="db" size={12} /> {pc}</div>)}
+                    </td>
+                    <td className="small"><ExpectSummary c={c} /></td>
+                    <td className="small nowrap">{b ? <span className="ok-text">✔ {b.aprobado_por}<br /><span className="muted">{fmtDate(b.fecha)}</span></span> : <span className="faint">—</span>}</td>
+                    <td className="small nowrap">{st ? <StatusBadge status={st} /> : <span className="faint">—</span>}</td>
+                    <td className="nowrap">
+                      <button className="link" onClick={() => onEdit(c)} title="Editar"><Icon name="edit" size={14} /><span className="sr-only">Editar</span></button>
+                      <button className="link danger" onClick={() => onRemove(c)} title="Borrar"><Icon name="trash" size={14} /><span className="sr-only">Borrar</span></button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </>
   );
 }
 
 function ExpectSummary({ c }: { c: Case }) {
   const e = c.esperado;
   const items: string[] = [];
-  if (e.rc !== undefined && e.rc !== null) items.push(`RC = ${e.rc}`);
-  e.textos?.forEach((t) => items.push(`aparece "${t}"`));
-  if (e.min_registros) Object.entries(e.min_registros).forEach(([wf, n]) => items.push(`work file ${wf}: ≥ ${n} reg.`));
-  if (e.textos_ausentes?.length) items.push(`sin mensajes de error (${e.textos_ausentes.length})`);
+  if (e.rc !== undefined && e.rc !== null) items.push(`Termina con RC ${e.rc}`);
+  e.textos?.forEach((t) => items.push(`Aparece "${t}"`));
+  if (e.min_registros) Object.entries(e.min_registros).forEach(([wf, n]) => items.push(`Work file ${wf}: al menos ${n} registro${n > 1 ? "s" : ""}`));
+  if (e.textos_ausentes?.length) items.push(`Sin mensajes de error`);
   e.notas?.forEach((n) => items.push(n));
-  if (!items.length) return <span className="muted">sin cancelar; se compara con la línea base</span>;
+  if (!items.length) return <span className="muted">Que no cancele; se compara con la línea base</span>;
   return <ul className="plain">{items.map((i, k) => <li key={k}>{i}</li>)}</ul>;
 }
 
-function AnalysisView({ a, driver }: { a: Analysis; driver?: string }) {
+// ---------- corridas ----------
+
+function RunsView({ p }: { p: ProgramDetail }) {
+  if (p.corridas.length === 0) {
+    return <div className="card"><Empty icon="play" title="Todavía no se ejecutó ninguna prueba">Usá <b>Ejecutar todos</b> arriba a la derecha.</Empty></div>;
+  }
   return (
-    <div className="cols">
-      <div className="card">
-        <h2>Tipo: {a.tipo}</h2>
-        <p className="small muted">{a.tipo_motivo}</p>
-        <h3>Entradas</h3>
-        <ul className="plain small">
-          {a.work_files_entrada.map((w) => <li key={w.numero}>Work file {w.numero} (CMWKF{String(w.numero).padStart(2, "0")}, línea {w.linea}, {w.lrecl} bytes): <span className="mono">{w.campos.join(", ")}</span></li>)}
-          {a.pantallas.map((s, i) => <li key={i}>Pantalla {s.mapa ? `mapa ${s.mapa}` : "INPUT"} (línea {s.linea}): <span className="mono">{s.campos.join(", ")}</span></li>)}
-          {a.parametros.length > 0 && <li>Parámetros: <span className="mono">{a.parametros.join(", ")}</span></li>}
-          {!a.work_files_entrada.length && !a.pantallas.length && !a.parametros.length && <li className="muted">ninguna detectada</li>}
-        </ul>
-        <h3>Salidas</h3>
-        <ul className="plain small">
-          {a.work_files_salida.map((w) => <li key={w.numero}>Work file {w.numero} (línea {w.linea}, {w.lrecl} bytes): <span className="mono">{w.campos.join(", ")}</span></li>)}
-          {a.reportes.map((r) => <li key={r.numero}>Reporte {r.numero} ({r.numero === 0 ? "CMPRINT" : `CMPRT${String(r.numero).padStart(2, "0")}`}), líneas {r.lineas.join(", ")}</li>)}
-        </ul>
-        <h3>Adabas</h3>
-        <ul className="plain small">
-          {a.adabas.length ? a.adabas.map((d, i) => (
-            <li key={i}>Línea {d.linea}: <b>{d.sentencia}</b> {d.vista}{d.ddm && ` (DDM ${d.ddm})`}{d.descriptor && ` con ${d.descriptor}${d.valor ? ` = ${d.valor}` : ""}`}</li>
-          )) : <li className="muted">sin accesos</li>}
-        </ul>
-        {a.llamadas.length > 0 && (
-          <>
-            <h3>Llamadas</h3>
-            <ul className="plain small">{a.llamadas.map((c, i) => <li key={i}>Línea {c.linea}: {c.tipo} {c.nombre}</li>)}</ul>
-          </>
-        )}
-      </div>
-      <div className="card wide">
-        <h2>Reglas detectadas ({a.reglas.length})</h2>
-        <table>
-          <thead><tr><th>Regla</th><th>Condición</th><th>Sobre</th><th>Qué provoca</th></tr></thead>
-          <tbody>
-            {a.reglas.map((r) => (
-              <tr key={r.id}>
-                <td className="nowrap"><b>{r.id}</b> <span className="muted small">línea {r.linea}</span>{r.dentro_de && <div className="muted small">dentro de {r.dentro_de}</div>}</td>
-                <td className="mono small">{r.texto}</td>
-                <td className="small">{r.sobre}</td>
-                <td className="small">{r.efectos.length ? <ul className="plain">{r.efectos.map((e, i) => <li key={i} className="mono">{e}</li>)}</ul> : <span className="muted">—</span>}</td>
+    <div className="card flush table-wrap">
+      <table>
+        <thead><tr><th>Corrida</th><th>Dónde</th><th className="num">Casos</th><th>Resultado</th><th>Línea base</th></tr></thead>
+        <tbody>
+          {p.corridas.map((r) => {
+            const ap = r.aprobaciones?.filter((x) => x.decision === "aprobado").at(-1);
+            const url = `#/p/${encodeURIComponent(p.programa)}/corrida/${r.id}`;
+            return (
+              <tr key={r.id} className="clickable" onClick={() => (location.hash = url)}>
+                <td><a className="mono strong" href={url}>{r.id}</a><div className="muted xsmall">{fmtDate(r.inicio)}</div></td>
+                <td className="small">{r.entorno} · {r.formato}{r.adabas === "real" && <span className="tag tag-real">Adabas real</span>}{r.fuente_sha256 !== p.fuente_sha256 && <div className="muted xsmall">con otra versión del fuente</div>}</td>
+                <td className="num">{r.resumen.total}</td>
+                <td style={{ minWidth: 200 }}>
+                  <RunMini s={r.resumen} />
+                  <div style={{ marginTop: 6 }}>
+                    <StackedBar thin segments={[
+                      { value: r.resumen.paso, cls: "seg-good", label: "Pasaron" },
+                      { value: r.resumen.fallo + r.resumen.error, cls: "seg-bad", label: "Fallaron" },
+                      { value: r.resumen.nuevo, cls: "seg-new", label: "Nuevos" },
+                      { value: r.resumen.omitido, cls: "seg-neutral", label: "Omitidos" },
+                    ]} />
+                  </div>
+                </td>
+                <td className="small">{ap ? <span className="ok-text">✔ fijada por {ap.por}</span> : <span className="faint">—</span>}</td>
               </tr>
-            ))}
-          </tbody>
-        </table>
-        {a.campos_entrada?.length ? (
-          <>
-            <h3>Campos de entrada y validación</h3>
-            <p className="small muted">Qué controla el programa sobre cada dato que recibe. Los campos marcados ▲ pueden romper el programa (se usan en cuentas, en comparaciones o para buscar en Adabas sin validarlos): se generan casos de <b>robustez</b> con datos inválidos para ver qué hace el programa.</p>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ---------- análisis ----------
+
+function AnalysisView({ a, driver, measured }: { a: Analysis; driver?: string; measured?: MeasuredCoverage }) {
+  const [src, setSrc] = useState("todas");
+  const bySrc = (s: string) => a.reglas.filter((r) => r.sobre === s).length;
+  const notRun = new Set(measured?.no_ejecutadas ?? []);
+  const rules = a.reglas.filter((r) => src === "todas" || (src === "no-ejecutadas" ? notRun.has(r.id) : r.sobre === src));
+  const reads = a.adabas.filter((d) => !["STORE", "UPDATE", "DELETE"].includes(d.sentencia));
+  const writes = a.adabas.filter((d) => ["STORE", "UPDATE", "DELETE"].includes(d.sentencia));
+  return (
+    <>
+      <div className="cols">
+        <div>
+          <div className="card">
+            <h2>Tipo: {TYPE_LABEL[a.tipo] ?? a.tipo}</h2>
+            <p className="small muted">{a.tipo_motivo}</p>
+          </div>
+          <div className="card">
+            <h2>Qué recibe</h2>
+            <div className="io-list">
+              {a.work_files_entrada.map((w) => (
+                <div className="io" key={w.numero}>
+                  <b>Work file {w.numero} <span className="muted small">· CMWKF{String(w.numero).padStart(2, "0")} · {w.lrecl} bytes · línea {w.linea}</span></b>
+                  <span className="mono">{w.campos.join(", ")}</span>
+                </div>
+              ))}
+              {a.pantallas.map((s, i) => (
+                <div className="io" key={i}>
+                  <b>{s.mapa ? `Mapa ${s.mapa}` : "Pantalla (INPUT)"} <span className="muted small">· línea {s.linea}</span></b>
+                  <span className="mono">{s.campos.length ? s.campos.join(", ") : "solo texto y teclas"}</span>
+                </div>
+              ))}
+              {a.parametros.length > 0 && <div className="io"><b>Parámetros</b><span className="mono">{a.parametros.join(", ")}</span></div>}
+              {!a.work_files_entrada.length && !a.pantallas.length && !a.parametros.length && <span className="muted small">No se detectaron entradas.</span>}
+            </div>
+          </div>
+          <div className="card">
+            <h2>Qué produce</h2>
+            <div className="io-list">
+              {a.work_files_salida.map((w) => (
+                <div className="io" key={`${w.numero}-${w.linea}`}>
+                  <b>Work file {w.numero} <span className="muted small">· {w.lrecl} bytes · línea {w.linea}</span></b>
+                  <span className="mono">{w.campos.join(", ")}</span>
+                </div>
+              ))}
+              {a.reportes.map((r) => (
+                <div className="io" key={r.numero}><b>Reporte {r.numero} <span className="muted small">· {r.numero === 0 ? "CMPRINT" : `CMPRT${String(r.numero).padStart(2, "0")}`}</span></b><span className="mono">líneas {r.lineas.join(", ")}</span></div>
+              ))}
+              {!a.work_files_salida.length && !a.reportes.length && <span className="muted small">No graba archivos ni reportes.</span>}
+            </div>
+          </div>
+          <div className="card">
+            <h2>Adabas</h2>
+            {writes.length > 0 && <Notice kind="warn">Graba en la base. Las pruebas lo <b>simulan</b> por defecto: no se toca Adabas.</Notice>}
+            <ul className="plain small">
+              {[...reads, ...writes].map((d, i) => (
+                <li key={i}><span className="faint">L{d.linea}</span> <b>{d.sentencia}</b> {d.vista}{d.ddm && <span className="muted"> ({d.ddm})</span>}{d.descriptor && <> con <span className="mono">{d.descriptor}{d.valor ? ` = ${d.valor}` : ""}</span></>}</li>
+              ))}
+              {!a.adabas.length && <li className="muted">No accede a Adabas.</li>}
+            </ul>
+            {a.llamadas.length > 0 && (
+              <>
+                <h3>Llama a</h3>
+                <ul className="plain small">{a.llamadas.map((c, i) => <li key={i}><span className="faint">L{c.linea}</span> {c.tipo} <span className="mono">{c.nombre}</span></li>)}</ul>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <div className="card">
+            <div className="card-head">
+              <h2>Reglas del programa</h2>
+              <Segmented value={src} onChange={setSrc} options={[
+                { value: "todas", label: "Todas", count: a.reglas.length },
+                { value: "entrada", label: "Sobre la entrada", count: bySrc("entrada") },
+                { value: "adabas", label: "Sobre Adabas", count: bySrc("adabas") },
+                { value: "interno", label: "Internas", count: bySrc("interno") },
+                ...(measured ? [{ value: "no-ejecutadas", label: "No ejecutadas", count: notRun.size }] : []),
+              ]} />
+            </div>
+            <p className="hint">Cada IF, DECIDE, ACCEPT/REJECT con lo que provoca. Las de <b>entrada</b> generan casos solos; las de <b>Adabas</b> indican qué datos tiene que haber en la base; las <b>internas</b> dependen de cálculos del programa y se verifican con la corrida.</p>
+            <div className="table-wrap" style={{ margin: "0 -1.3rem -1.1rem" }}>
+              <table>
+                <thead><tr><th>Regla</th><th>Condición</th><th>Sobre</th><th>Qué provoca</th>{measured && <th title="Según las sondas de la última corrida que midió cobertura">¿Se ejecutó?</th>}</tr></thead>
+                <tbody>
+                  {rules.map((r) => (
+                    <tr key={r.id}>
+                      <td className="nowrap"><b>{r.id}</b><div className="faint xsmall">línea {r.linea}{r.dentro_de && ` · dentro de ${r.dentro_de}`}</div></td>
+                      <td className="mono small">{r.texto}</td>
+                      <td><SourceTag src={r.sobre} /></td>
+                      <td className="small">{r.efectos.length ? <ul className="plain">{r.efectos.map((e, i) => <li key={i} className="mono">{e}</li>)}</ul> : <span className="faint">—</span>}</td>
+                      {measured && <td className="small nowrap"><Executed m={measured} id={r.id} /></td>}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {a.campos_entrada?.length ? (
+        <div className="card">
+          <h2>Campos de entrada y qué valida el programa</h2>
+          <p className="hint">Los campos con <span className="pending">▲</span> pueden romper el programa (se usan en cuentas, comparaciones o búsquedas en Adabas sin validarlos): se generan casos de <b>robustez</b> con datos inválidos para ver qué pasa.</p>
+          <div className="table-wrap" style={{ margin: "0 -1.3rem -1.1rem" }}>
             <table>
-              <thead><tr><th>Campo</th><th>Formato</th><th>Origen</th><th>Valor</th><th>Formato (IS/MASK)</th><th>Se usa en cuentas</th><th>Riesgo</th></tr></thead>
+              <thead><tr><th>Campo</th><th>Formato</th><th>Viene de</th><th>Controla el valor</th><th>Controla el formato</th><th>Se usa en cuentas</th><th>Riesgo</th></tr></thead>
               <tbody>
                 {a.campos_entrada.map((f) => (
                   <tr key={f.campo + f.origen}>
-                    <td className="mono nowrap">{f.riesgo ? "▲ " : ""}{f.campo}{f.clave_adabas && <span className="tag">clave Adabas</span>}{f.sin_uso && <span className="muted small"> (sin uso)</span>}</td>
+                    <td className="mono nowrap">{f.riesgo && <span className="pending">▲ </span>}{f.campo}{f.clave_adabas && <span className="tag">clave Adabas</span>}</td>
                     <td className="mono">{f.formato}</td>
                     <td className="small">{f.origen}</td>
-                    <td className="small">{f.valida_valor ? `sí (${(f.reglas ?? []).join(", ")})` : <span className="muted">no</span>}</td>
-                    <td className="small">{f.valida_formato ? "sí" : <span className="muted">no</span>}</td>
-                    <td className="small">{f.calculos?.length ? `líneas ${f.calculos.join(", ")}` : <span className="muted">—</span>}</td>
-                    <td className="small">{f.riesgo ? <span className="error-text">{f.riesgo}</span> : <span className="muted">{f.sin_uso ? "no lo usa: no se prueba" : "—"}</span>}</td>
+                    <td className="small">{f.valida_valor ? <span className="ok-text">✔ {(f.reglas ?? []).join(", ")}</span> : <span className="faint">no</span>}</td>
+                    <td className="small">{f.valida_formato ? <span className="ok-text">✔</span> : <span className="faint">no</span>}</td>
+                    <td className="small">{f.calculos?.length ? `líneas ${f.calculos.join(", ")}` : <span className="faint">—</span>}</td>
+                    <td className="small">{f.riesgo ? <span className="error-text">{f.riesgo}</span> : <span className="faint">{f.sin_uso ? "no lo usa" : "—"}</span>}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </>
-        ) : null}
-        {driver && (
-          <>
-            <h3>Programa conductor (para probar el subprograma)</h3>
-            <p className="small muted">Catalogalo en la biblioteca de pruebas: lee los parámetros del work file 1, hace el CALLNAT y graba los parámetros devueltos en el work file 2.</p>
-            <pre className="code">{driver}</pre>
-          </>
-        )}
-      </div>
-    </div>
+          </div>
+        </div>
+      ) : null}
+
+      {driver && (
+        <div className="card">
+          <h2>Programa conductor</h2>
+          <p className="hint">Para probar el subprograma: catalogalo en la biblioteca de pruebas. Lee los parámetros del work file 1, hace el CALLNAT y graba los parámetros devueltos en el work file 2.</p>
+          <pre className="code">{driver}</pre>
+        </div>
+      )}
+    </>
   );
+}
+
+function Executed({ m, id }: { m: MeasuredCoverage; id: string }) {
+  const cases = m.casos_por_regla?.[id];
+  if (cases?.length) {
+    return <span className="ok-text" title={`Casos: ${cases.join(", ")}`}>✔ sí <span className="muted">({cases.length > 3 ? `${cases.slice(0, 3).join(", ")}…` : cases.join(", ")})</span></span>;
+  }
+  const why = m.sin_sonda?.[id];
+  if (why) return <span className="faint" title={why}>sin sonda</span>;
+  return <span className="error-text">✖ ningún caso</span>;
 }
 
 function DataView({ fields, missing }: { fields: Field[]; missing?: string[] }) {
@@ -342,36 +529,31 @@ function DataView({ fields, missing }: { fields: Field[]; missing?: string[] }) 
   const walk = (fs: Field[], d: number) => fs.forEach((f) => { rows.push({ f, depth: d }); if (f.hijos) walk(f.hijos, d + 1); });
   walk(fields, 0);
   return (
-    <div className="card table-wrap">
-      {missing?.length ? <p className="pending">▲ Faltan data areas: {missing.join(", ")}. Cargalas junto con el fuente para completar el análisis.</p> : null}
-      <table>
-        <thead><tr><th>Campo</th><th>Formato</th><th>Sección</th><th>Origen</th></tr></thead>
-        <tbody>
-          {rows.map(({ f, depth }, i) => (
-            <tr key={i}>
-              <td className="mono" style={{ paddingLeft: 8 + depth * 18 }}>{f.nivel} {f.nombre}</td>
-              <td className="mono">
-                {f.formato ? `${f.formato}${f.largo ?? ""}${f.decimales ? `.${f.decimales}` : ""}` : f.ddm ? `VIEW OF ${f.ddm}` : ""}
-                {f.ocurrencias ? ` (1:${f.ocurrencias})` : ""}
-              </td>
-              <td className="small">{f.seccion}</td>
-              <td className="small">{f.origen ?? (f.vista ? `vista ${f.vista}` : "")}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <>
+      {missing?.length ? <Notice kind="warn">Faltan data areas: <b className="mono">{missing.join(", ")}</b>. Cargalas junto con el fuente para completar el análisis.</Notice> : null}
+      <div className="card flush table-wrap">
+        <table>
+          <thead><tr><th>Campo</th><th>Formato</th><th>Sección</th><th>Origen</th></tr></thead>
+          <tbody>
+            {rows.map(({ f, depth }, i) => (
+              <tr key={i}>
+                <td className="mono" style={{ paddingLeft: 12 + depth * 20 }}><span className="faint">{f.nivel}</span> {f.nombre}</td>
+                <td className="mono">
+                  {f.formato ? `${f.formato}${f.largo ?? ""}${f.decimales ? `.${f.decimales}` : ""}` : f.ddm ? `VIEW OF ${f.ddm}` : <span className="faint">grupo</span>}
+                  {f.ocurrencias ? ` (1:${f.ocurrencias})` : ""}
+                </td>
+                <td className="small">{f.seccion}</td>
+                <td className="small">{f.origen ?? (f.vista ? `vista ${f.vista}` : "")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
   );
 }
 
-function coverageTitle(c: Coverage): string {
-  const out = ["Reglas con caso listo + campos de entrada validados o probados con datos inválidos."];
-  if (c.reglas_pendientes?.length) out.push(`Reglas con casos por completar: ${c.reglas_pendientes.join(", ")}`);
-  if (c.reglas_sin_casos?.length) out.push(`Reglas sin casos: ${c.reglas_sin_casos.join(", ")}`);
-  if (c.campos_sin_validar?.length) out.push(`Campos sin validar: ${c.campos_sin_validar.join(", ")}`);
-  if (c.campos_sin_probar?.length) out.push(`Sin caso de robustez: ${c.campos_sin_probar.join(", ")}`);
-  return out.join("\n");
-}
+// ---------- impacto ----------
 
 function ImpactView({ im }: { im: Impact }) {
   const list = (title: string, xs?: string[]) =>
@@ -382,26 +564,83 @@ function ImpactView({ im }: { im: Impact }) {
     ...(im.reglas_quitadas ?? []).map((r) => `- ${r.id}: ${r.antes}`),
   ];
   const empty = !rules.length && ![im.campos_nuevos, im.campos_quitados, im.campos_modificados, im.registros_modificados, im.casos_nuevos, im.casos_quitados, im.casos_a_revisar, im.lineas_base_viejas].some((x) => x?.length);
+  const urgent = !!im.lineas_base_viejas?.length || !!im.casos_a_revisar?.length;
   return (
-    <details className="warn-box" open={!!im.lineas_base_viejas?.length || !!im.casos_a_revisar?.length}>
-      <summary><b>Impacto del último cambio de fuente</b> <span className="small muted">({fmtDate(im.fecha)}, antes {im.fuente_anterior.slice(0, 12)})</span>
-        {im.lineas_base_viejas?.length ? <span className="error-text"> · {im.lineas_base_viejas.length} líneas base ya no corresponden</span> : null}</summary>
-      {empty ? <p className="small">Cambió el fuente, pero no cambian reglas, campos ni casos.</p> : (
-        <ul className="small">
-          {list("Reglas", rules)}
-          {list("Campos nuevos", im.campos_nuevos)}
-          {list("Campos quitados", im.campos_quitados)}
-          {list("Campos modificados", im.campos_modificados)}
-          {list("Registros modificados", im.registros_modificados)}
-          {list("Casos nuevos", im.casos_nuevos)}
-          {list("Casos quitados", im.casos_quitados)}
-          {list("Casos manuales a revisar", im.casos_a_revisar)}
-          {list("Líneas base que ya no corresponden (volvé a ejecutar y fijar la línea base)", im.lineas_base_viejas)}
-        </ul>
-      )}
-    </details>
+    <Notice kind={urgent ? "warn" : "info"}>
+      <details open={urgent}>
+        <summary>
+          <b>Cambió el fuente</b> <span className="muted small">({fmtDate(im.fecha)}, versión anterior {im.fuente_anterior.slice(0, 10)})</span>
+          {im.lineas_base_viejas?.length ? <span className="error-text"> · {im.lineas_base_viejas.length} líneas base ya no corresponden</span> : null}
+        </summary>
+        {empty ? <p className="small">No cambian reglas, campos ni casos.</p> : (
+          <ul className="small">
+            {list("Reglas", rules)}
+            {list("Campos nuevos", im.campos_nuevos)}
+            {list("Campos quitados", im.campos_quitados)}
+            {list("Campos modificados", im.campos_modificados)}
+            {list("Registros modificados", im.registros_modificados)}
+            {list("Casos nuevos", im.casos_nuevos)}
+            {list("Casos quitados", im.casos_quitados)}
+            {list("Casos manuales a revisar", im.casos_a_revisar)}
+            {list("Líneas base que ya no corresponden (volvé a ejecutar y fijá la línea base)", im.lineas_base_viejas)}
+          </ul>
+        )}
+      </details>
+    </Notice>
   );
 }
+
+// ---------- plan para el mainframe ----------
+
+function HostPlan({ plan, writes, adabas, running, onCancel, onConfirm }: {
+  plan: { ids: string[]; data: Plan }; writes: boolean; adabas: string; running: boolean; onCancel: () => void; onConfirm: () => void;
+}) {
+  const jobs = plan.data.casos.filter((c) => !c.omitido).length;
+  const sample = plan.data.casos.find((c) => c.jcl);
+  return (
+    <div className="modal-back" onClick={onCancel}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Plan de ejecución en el mainframe" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h2>Revisá antes de ejecutar en el mainframe</h2>
+          <button className="icon" onClick={onCancel} aria-label="Cerrar"><Icon name="x" size={18} /></button>
+        </div>
+        <Notice kind={writes && adabas === "real" ? "bad" : "info"}>
+          Se van a crear y someter <b>{jobs}</b> job{jobs !== 1 ? "s" : ""} en <b>{plan.data.entorno}</b>, uno por caso.
+          {writes && <> Adabas: <b>{adabas === "real" ? "REAL — graba en la base" : "simulado (no graba)"}</b>.</>}
+          {" "}Revisá los datasets y el JCL.
+        </Notice>
+        <div className="table-wrap">
+          <table className="small">
+            <thead><tr><th>Caso</th><th>Entradas que se suben</th><th>Salidas que se crean</th></tr></thead>
+            <tbody>
+              {plan.data.casos.map((c) => (
+                <tr key={c.caso}>
+                  <td className="mono">{c.caso}</td>
+                  {c.omitido ? <td colSpan={2} className="muted">{c.omitido}</td> : <>
+                    <td>{(c.entradas ?? []).map((f) => <div key={f.dd} className="mono">{f.que.split(" → ")[1] ?? f.dd}</div>)}</td>
+                    <td>{(c.salidas ?? []).map((f) => <div key={f.dd} className="mono">{f.que.split(" → ")[1] ?? f.dd}</div>)}</td>
+                  </>}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {sample && (
+          <details open>
+            <summary className="small"><b>JCL del caso {sample.caso}</b> <span className="muted">(los demás son iguales, con sus datasets)</span></summary>
+            <pre className="code">{sample.jcl}</pre>
+          </details>
+        )}
+        <div className="modal-foot">
+          <button onClick={onCancel}>Cancelar</button>
+          <button className="primary" onClick={onConfirm} disabled={running}><Icon name="play" size={14} /> Confirmar y ejecutar</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- precondiciones ----------
 
 function PreconditionsView({ prog, host }: { prog: string; host: boolean }) {
   const [plan, setPlan] = useState<PreconditionsPlan | null>(null);
@@ -426,35 +665,37 @@ function PreconditionsView({ prog, host }: { prog: string; host: boolean }) {
     }
   }
 
-  if (!plan) return error ? <p className="error">{error}</p> : null;
+  if (!plan) return error ? <Notice kind="bad">{error}</Notice> : null;
   const last = plan.ultima;
   const rows = last?.chequeos ?? plan.chequeos ?? [];
   return (
-    <div className="card wide">
-      <h2>Precondiciones de Adabas</h2>
-      <p className="small muted">
-        Los datos que los casos necesitan en la base de prueba (que exista o que no exista un registro). Se verifican con un programa de <b>solo lectura</b> ({plan.programa}, FIND NUMBER) antes de correr los casos.
+    <div className="card">
+      <div className="card-head">
+        <h2>Datos que tiene que haber en la base de prueba</h2>
+        {!plan.error && <button onClick={verify} disabled={busy}><Icon name="db" size={14} /> {busy ? "Verificando…" : "Verificar en la base"}</button>}
+      </div>
+      <p className="hint">
+        Lo que los casos necesitan en Adabas (que exista o que no exista un registro). Se verifica con un programa de <b>solo lectura</b> ({plan.programa}, FIND NUMBER) antes de correr los casos.
       </p>
       {plan.error ? <p className="muted small">{plan.error}</p> : (
         <>
-          <table>
-            <thead><tr><th>#</th><th>Chequeo</th><th>Casos</th><th>Resultado</th></tr></thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.nro}>
-                  <td>{r.nro}</td>
-                  <td className="mono small">{r.chequeo.ddm} {r.chequeo.descriptor} = {r.chequeo.valor} <span className="muted">({r.chequeo.debe_existir ? "debe existir" : "NO debe existir"})</span></td>
-                  <td className="small">{r.casos.join(", ")}</td>
-                  <td className="small">{last ? (r.encontrados === undefined ? <span className="muted">sin dato</span> : r.ok ? `✔ hay ${r.encontrados}` : <span className="error-text">✖ hay {r.encontrados}</span>) : <span className="muted">sin verificar</span>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {last && <p className="small muted">Última verificación: {fmtDate(last.fecha)} en {last.entorno}{last.error && <span className="error-text"> · {last.error}</span>}</p>}
-          {error && <p className="error">{error}</p>}
-          <div className="row">
-            <button onClick={verify} disabled={busy}>{busy ? "Verificando…" : "Verificar en la base"}</button>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>#</th><th>Qué se busca</th><th>Lo usan</th><th>Resultado</th></tr></thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.nro}>
+                    <td>{r.nro}</td>
+                    <td className="small"><span className="mono">{r.chequeo.ddm} {r.chequeo.descriptor} = {r.chequeo.valor}</span> <span className={r.chequeo.debe_existir ? "tag" : "tag tag-edit"}>{r.chequeo.debe_existir ? "debe existir" : "NO debe existir"}</span></td>
+                    <td className="small mono">{r.casos.join(", ")}</td>
+                    <td className="small">{last ? (r.encontrados === undefined ? <span className="faint">sin dato</span> : r.ok ? <span className="ok-text">✔ hay {r.encontrados}</span> : <span className="error-text">✖ hay {r.encontrados}</span>) : <span className="faint">sin verificar</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
+          {last && <p className="hint">Última verificación: {fmtDate(last.fecha)} en {last.entorno}{last.error && <span className="error-text"> · {last.error}</span>}</p>}
+          {error && <p className="error">{error}</p>}
           <details><summary className="small">Ver el programa de verificación</summary><pre className="code">{plan.fuente}</pre></details>
         </>
       )}

@@ -60,6 +60,9 @@ type Case struct {
 // KeyField es el nombre especial para la tecla en una pantalla.
 const KeyField = "_TECLA"
 
+// PFKey es la variable de sistema con la tecla presionada: en los valores de un caso, la tecla.
+const PFKey = "*PF-KEY"
+
 type gen struct {
 	a       *natural.Analysis
 	inputs  map[string]bool
@@ -83,8 +86,14 @@ func Generate(a *natural.Analysis) []Case {
 			g.aliases[name] = al
 		}
 	}
+	if len(a.Screens) > 0 {
+		g.inputs[PFKey] = true // la tecla que se presiona es parte de la entrada
+	}
 	g.nominal = g.buildNominal()
 	g.consistentNominal()
+	if g.inputs[PFKey] {
+		g.nominal[PFKey] = "ENTR" // así guarda Natural el Enter en *PF-KEY
+	}
 
 	switch a.Kind {
 	case natural.KindOnline:
@@ -136,6 +145,18 @@ func (g *gen) candidates(name string) []string {
 			out = append(out, v)
 		}
 	}
+	if name == PFKey {
+		add("ENTR")
+		for _, r := range g.a.Rules {
+			for _, c := range r.Comparisons {
+				if c.Field == PFKey && c.ValueField == "" {
+					add(strings.ToUpper(unquote(c.Value)))
+				}
+			}
+		}
+		add("PF24") // una tecla que el programa no trata
+		return out
+	}
 	numeric := f != nil && isNumericFormat(f.Format)
 	if f != nil {
 		add(typical(f)) // primero el valor típico: en caso de empate, el nominal es "normal"
@@ -150,16 +171,37 @@ func (g *gen) candidates(name string) []string {
 					good, bad := maskValues(toks)
 					add(good)
 					for _, k := range sortedKeys(bad) {
-						add(bad[k])
+						b := bad[k]
+						if f != nil && isNumericFormat(f.Format) && !fits(f, b) {
+							b = codec.RawPrefix + b // letras en un numérico: se graban tal cual
+						}
+						add(b)
 					}
 				}
 				continue
 			}
 			v := unquote(c.Value)
+			if f != nil && f.Format == "B" {
+				v = binLiteral(v, f.Length)
+			}
+			if f != nil && (f.Format == "D" || f.Format == "T") {
+				v = dateLiteral(v)
+			}
 			add(v)
 			if numeric {
 				for _, d := range neighbours(v, f.Decimals) {
 					add(d)
+				}
+			}
+		}
+	}
+	// un N que se controla contra el signo (IF #N < 0): Natural acepta N con signo
+	if f != nil && f.Format == "N" {
+		for _, r := range g.a.Rules {
+			for _, c := range r.Comparisons {
+				if c.Field == name && (c.Op == "<" || c.Op == ">=") && orZero(unquote(c.Value)) == "0" && !seen["-1"] {
+					seen["-1"] = true
+					out = append(out, "-1")
 				}
 			}
 		}
@@ -177,6 +219,9 @@ func (g *gen) candidates(name string) []string {
 		for _, v := range []string{typical(f), "X", "Z", "9", "ABC", ""} {
 			add(v)
 		}
+	case f.Format == "L":
+		add("X")
+		add("")
 	default:
 		add(typical(f))
 	}
@@ -186,6 +231,9 @@ func (g *gen) candidates(name string) []string {
 // typical arma un valor "normal" según el nombre y el formato del campo.
 func typical(f *natural.Field) string {
 	n := strings.ToUpper(f.Name)
+	if n == "FILLER" || strings.HasPrefix(n, "FILLER@") {
+		return "" // relleno: en blanco
+	}
 	switch f.Format {
 	case "N", "P", "I":
 		if strings.Contains(n, "FECHA") && f.Length+f.Decimals == 8 {
@@ -251,6 +299,11 @@ func fits(f *natural.Field, v string) bool {
 		return len(rest) <= max(f.Bytes(), f.Length)
 	}
 	switch f.Format {
+	case "B":
+		_, err := codec.BinaryHex(v, f.Length)
+		return err == nil
+	case "D", "T":
+		return codec.CheckDateTime(v, f.Format) == nil
 	case "A":
 		return len([]rune(v)) <= f.Length
 	case "N", "P", "I":
@@ -328,8 +381,22 @@ func eval(c natural.Comparison, v string, f *natural.Field) (result, ok bool) {
 		return res, true
 	}
 	lit := unquote(c.Value)
+	if f != nil && f.Format == "L" && (c.Op == "=" || c.Op == "!=") {
+		res := truthy(v) == truthy(lit)
+		return res == (c.Op == "="), true
+	}
+	if f != nil && (f.Format == "D" || f.Format == "T") {
+		lit = dateLiteral(lit)
+	}
 	var cmp int
-	if f != nil && isNumericFormat(f.Format) {
+	if f != nil && f.Format == "B" && c.Op != "THRU" {
+		a, err1 := codec.BinaryHex(v, f.Length)
+		b, err2 := codec.BinaryHex(binLiteral(lit, f.Length), f.Length)
+		if err1 != nil || err2 != nil {
+			return false, false
+		}
+		cmp = strings.Compare(a, b)
+	} else if f != nil && isNumericFormat(f.Format) {
 		a, ok1 := new(big.Rat).SetString(orZero(v))
 		b, ok2 := new(big.Rat).SetString(orZero(lit))
 		if !ok1 || !ok2 {
@@ -378,11 +445,19 @@ func (g *gen) ruleFires(r natural.Rule, values map[string]string) (fires, ok boo
 			return false, false
 		}
 		for _, x := range r.Values {
+			if lo, hi, ok := strings.Cut(x, ":"); ok && !strings.HasPrefix(x, "'") {
+				in, known := eval(natural.Comparison{Field: r.DecideField, Op: "THRU", Value: lo, Thru: hi}, v, g.fields[r.DecideField])
+				if !known {
+					return false, false
+				}
+				if in {
+					return false, true
+				}
+				continue
+			}
 			if !strings.HasPrefix(x, "'") && !strings.HasPrefix(x, `"`) && !isNum(x) {
 				return false, false // algún VALUE es una variable del programa: no se puede evaluar
 			}
-		}
-		for _, x := range r.Values {
 			if unquote(x) == strings.TrimRight(v, " ") {
 				return false, true
 			}
@@ -392,30 +467,13 @@ func (g *gen) ruleFires(r natural.Rule, values map[string]string) (fires, ok boo
 	if len(r.Comparisons) == 0 {
 		return false, false
 	}
-	any, all := false, true
-	evaluated := false
-	for _, c := range r.Comparisons {
-		v, has := values[c.Field]
-		if !has {
-			all = false
-			continue
-		}
-		res, ok := eval(c, v, g.fields[c.Field])
-		if !ok {
-			all = false
-			continue
-		}
-		evaluated = true
-		any = any || res
-		all = all && res
+	switch ruleTree(r).eval(func(i int) tri { return g.evalComp(r.Comparisons[i], values) }) {
+	case isTrue:
+		return true, true
+	case isFalse:
+		return false, true
 	}
-	if !evaluated {
-		return false, false
-	}
-	if r.Logic == "OR" || r.Kind == "VALUE" {
-		return any, true
-	}
-	return all, true
+	return false, false
 }
 
 // buildNominal elige, campo por campo, un valor que no dispare ninguna regla de error ni rama
@@ -556,6 +614,13 @@ func (g *gen) search(r natural.Rule, base map[string]string, skip map[string]boo
 			}
 		}
 	}
+	if best == nil && r.Kind != "NONE" { // AND de varios campos, comparaciones entre campos, lógica mixta
+		for _, term := range ruleTree(r).dnf(false, 8) {
+			if v := g.satisfy(r, term, base); v != nil {
+				consider(v)
+			}
+		}
+	}
 	return best
 }
 
@@ -566,6 +631,22 @@ func (g *gen) trigger(r natural.Rule) []map[string]string {
 	skip := map[string]bool{r.ID: true}
 	for _, p := range g.ancestors(r) {
 		skip[p.ID] = true
+	}
+	if r.Expr != "" { // lógica mixta: un caso por cada forma de cumplirla (hasta 4)
+		var variants []map[string]string
+		for _, term := range ruleTree(r).dnf(false, 8) {
+			v := g.satisfy(r, term, base)
+			if v == nil {
+				continue
+			}
+			if fires, ok := g.ruleFires(r, v); ok && fires {
+				variants = append(variants, v)
+			}
+			if len(variants) == 4 {
+				break
+			}
+		}
+		return variants
 	}
 	if (r.Logic == "OR" || r.Kind == "VALUE") && len(r.Comparisons) > 1 {
 		var variants []map[string]string
@@ -624,7 +705,7 @@ func ruleFields(r natural.Rule) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, c := range r.Comparisons {
-		if !seen[c.Field] {
+		if c.Field != "" && !seen[c.Field] {
 			seen[c.Field] = true
 			out = append(out, c.Field)
 		}
@@ -767,4 +848,39 @@ func subset(vals map[string]string, fields []string) map[string]string {
 func isNum(s string) bool {
 	_, err := strconv.ParseFloat(s, 64)
 	return err == nil
+}
+
+// binLiteral pasa una constante del fuente comparada con un campo B a la notación H'..': en
+// Natural IF #B2 = 17760 compara el valor binario con el número decimal.
+func binLiteral(v string, n int) string {
+	if strings.HasPrefix(strings.ToUpper(v), "H'") {
+		if h, err := codec.BinaryHex(v, n); err == nil {
+			return "H'" + h + "'"
+		}
+		return v
+	}
+	if b, ok := codec.DecimalToBinary(v, n); ok {
+		return b
+	}
+	return v
+}
+
+// dateLiteral pasa D'2026-12-01' (o T'...') a 20261201, como se cargan las fechas en los casos.
+func dateLiteral(v string) string {
+	u := strings.ToUpper(v)
+	if len(u) > 3 && (u[0] == 'D' || u[0] == 'T') && u[1] == '\'' && strings.HasSuffix(u, "'") {
+		return strings.Map(func(r rune) rune {
+			if r >= '0' && r <= '9' {
+				return r
+			}
+			return -1
+		}, u[2:len(u)-1])
+	}
+	return v
+}
+
+// truthy es el valor de un campo L como lo graba el codec: TRUE, X o 1 es verdadero.
+func truthy(v string) bool {
+	v = strings.TrimSpace(v)
+	return strings.EqualFold(v, "TRUE") || v == "X" || v == "1"
 }

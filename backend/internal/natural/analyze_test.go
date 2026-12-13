@@ -255,3 +255,122 @@ func TestFillerXParentesis(t *testing.T) {
 		t.Errorf("FILLER (X5): %+v", f)
 	}
 }
+
+func TestFillersYNombresRepetidos(t *testing.T) {
+	src := "DEFINE DATA LOCAL\n1 #ENT\n  2 #COD (A2)\n  2 FILLER 3X\n  2 #IMP (N5)\n  2 FILLER 10X\n1 #SAL\n  2 #COD (A4)\nEND-DEFINE\nREAD WORK FILE 1 #ENT\nEND-WORK\nREAD WORK FILE 2 #SAL\nEND-WORK\nEND\n"
+	a := Analyze("REP.NSP", src, nil)
+	if len(a.WorkFilesIn) != 2 {
+		t.Fatalf("work files: %+v", a.WorkFilesIn)
+	}
+	w1, w2 := a.WorkFilesIn[0], a.WorkFilesIn[1]
+	if w1.Bytes != 20 || strings.Join(w1.Fields, ",") != "#COD,FILLER,#IMP,FILLER@2" {
+		t.Errorf("registro 1: %d %v", w1.Bytes, w1.Fields)
+	}
+	if f := a.Data.Lookup("FILLER@2"); f == nil || f.Length != 10 {
+		t.Errorf("segundo FILLER: %+v", f)
+	}
+	if w2.Bytes != 4 || len(w2.Fields) != 1 || w2.Fields[0] != "#SAL.#COD" {
+		t.Fatalf("registro 2: %d %v", w2.Bytes, w2.Fields)
+	}
+	if f := a.Data.Lookup(w2.Fields[0]); f == nil || f.Length != 4 {
+		t.Errorf("#SAL.#COD: %+v", f)
+	}
+}
+
+func TestNegacionYLogicos(t *testing.T) {
+	src := `DEFINE DATA LOCAL
+1 #REG
+  2 #TIPO (A1)
+  2 #IMP (N5)
+  2 #OK (L)
+1 VCLI VIEW OF CLIENTES
+  2 NUMERO
+END-DEFINE
+READ WORK FILE 1 #REG
+  IF NOT (#TIPO = 'L' OR #TIPO = 'S')
+    WRITE 'TIPO INVALIDO'
+  END-IF
+  IF #OK
+    WRITE 'MARCADO'
+  END-IF
+  IF NOT #OK AND #IMP ¬ = 0
+    WRITE 'SIN MARCA'
+  END-IF
+  FIND VCLI WITH NUMERO = #IMP
+    IF NO
+      WRITE 'NO EXISTE'
+    END-NOREC
+  END-FIND
+END-WORK
+END
+`
+	a := Analyze("NEG.NSP", src, nil)
+	byLine := map[int]Rule{}
+	for _, r := range a.Rules {
+		byLine[r.Line] = r
+	}
+	r := byLine[10]
+	if r.Logic != "AND" || len(r.Comparisons) != 2 || r.Comparisons[0].Op != "!=" || r.Comparisons[1].Op != "!=" {
+		t.Errorf("NOT (A OR B) = no A y no B: %+v", r)
+	}
+	if r := byLine[13]; len(r.Comparisons) != 1 || r.Comparisons[0].Field != "#OK" || r.Comparisons[0].Value != "TRUE" {
+		t.Errorf("IF #OK: %+v", r)
+	}
+	r = byLine[16]
+	if len(r.Comparisons) != 2 || r.Comparisons[0].Value != "FALSE" || r.Comparisons[1].Op != "!=" || r.Source != "entrada" {
+		t.Errorf("IF NOT #OK AND #IMP ¬= 0: %+v", r)
+	}
+	if r := byLine[20]; r.Kind != "NOREC" {
+		t.Errorf("IF NO: %+v", r)
+	}
+}
+
+func TestCopiasDeEntrada(t *testing.T) {
+	src := `DEFINE DATA LOCAL
+1 #REG
+  2 #COD (A3)
+  2 #ENT-IMP (N7.2)
+1 #IMP (N9.2)
+1 #ANT-COD (A3)
+1 #TOT (N9.2)
+END-DEFINE
+READ WORK FILE 1 #REG
+  IF #ANT-COD NE #COD
+    WRITE 'CORTE'
+  END-IF
+  MOVE #COD TO #ANT-COD
+  MOVE #ENT-IMP TO #IMP
+  IF #IMP > 1000
+    WRITE 'IMPORTE ALTO'
+  END-IF
+  ADD #IMP TO #TOT
+  IF #TOT > 50000
+    WRITE 'TOPE'
+  END-IF
+END-WORK
+END
+`
+	a := Analyze("COP.NSP", src, nil)
+	by := map[int]Rule{}
+	for _, r := range a.Rules {
+		by[r.Line] = r
+	}
+	if r := by[15]; r.Source != "entrada" || r.Comparisons[0].Field != "#ENT-IMP" || r.Comparisons[0].Via != "#IMP" {
+		t.Errorf("copia de la entrada: %+v", r)
+	}
+	if r := by[10]; r.Source != "interno" && r.Comparisons[0].Field != "#ANT-COD" {
+		t.Errorf("corte de control (registro anterior) no es copia: %+v", r)
+	}
+	if r := by[19]; r.Source != "interno" {
+		t.Errorf("acumulado no es copia: %+v", r)
+	}
+}
+
+func TestValueRango(t *testing.T) {
+	src := "DEFINE DATA LOCAL\n1 #OPC (N2)\nEND-DEFINE\nINPUT #OPC\nDECIDE ON FIRST VALUE OF #OPC\n  VALUES 1:2\n    WRITE 'ALTA'\n  VALUES 3\n    WRITE 'BAJA'\n  NONE\n    REINPUT 'OPCION INVALIDA'\nEND-DECIDE\nEND\n"
+	a := Analyze("RNG.NSP", src, nil)
+	r := a.Rules[0]
+	if r.Kind != "VALUE" || len(r.Comparisons) != 1 || r.Comparisons[0].Op != "THRU" || r.Comparisons[0].Value != "1" || r.Comparisons[0].Thru != "2" {
+		t.Errorf("VALUES 1:2: %+v", r)
+	}
+}

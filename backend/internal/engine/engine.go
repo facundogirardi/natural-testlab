@@ -340,7 +340,11 @@ type CaseResult struct {
 	Baseline   string             `json:"linea_base,omitempty"` // corrida de la que salió la línea base
 	hostFailed bool               // falló la comunicación con el host: no se sigue con los demás casos
 	Adabas     string             `json:"adabas,omitempty"` // simulado | real (si el programa graba)
-	Error      string             `json:"error,omitempty"`
+	// RulesHit son las reglas que ejecutó el caso según las sondas (Measured: el caso devolvió el
+	// work file de cobertura).
+	RulesHit []string `json:"reglas_ejecutadas,omitempty"`
+	Measured bool     `json:"cobertura_medida,omitempty"`
+	Error    string   `json:"error,omitempty"`
 }
 
 // Summary cuenta los estados.
@@ -377,6 +381,8 @@ type Run struct {
 	Adabas     string       `json:"adabas,omitempty"` // modo de la corrida si el programa graba: simulado | real
 	Results    []CaseResult `json:"resultados"`
 	Approvals  []Approval   `json:"aprobaciones,omitempty"`
+	// Coverage es la cobertura medida con las sondas (nil si no se mide).
+	Coverage *MeasuredCoverage `json:"cobertura_medida,omitempty"`
 }
 
 // BaselineEntry registra de dónde salió la línea base de un caso.
@@ -461,6 +467,7 @@ func (e *Engine) RunCasesWith(ctx context.Context, prog string, ids []string, op
 	if runs, _ := e.Store.Runs(prog); len(runs) > 0 && runs[0] >= run.ID {
 		run.ID = runs[0] + "-2" // dos corridas en el mismo segundo
 	}
+	probes := e.probes(p)
 	abort := ""
 	for _, c := range p.Cases {
 		if len(want) > 0 && !want[c.ID] {
@@ -491,6 +498,7 @@ func (e *Engine) RunCasesWith(ctx context.Context, prog string, ids []string, op
 		}
 	}
 	run.Summary.Total = len(run.Results)
+	run.Coverage = measure(p.Analysis, probes, run.Results)
 	run.Finished = e.Now()
 	if err := e.Store.WriteJSON(prog, run, "corridas", run.ID, "corrida.json"); err != nil {
 		return nil, err
@@ -542,6 +550,27 @@ func (e *Engine) runCase(ctx context.Context, p *Program, run *Run, c casegen.Ca
 			res.Outputs = append(res.Outputs, fileRef(caseDir, o.DD, o.What, path, o.Records()))
 		}
 	}
+	// las sondas de cobertura no son una salida del programa: no se verifican ni se comparan
+	if job.CoverageWF > 0 {
+		covDD := fmt.Sprintf("CMWKF%02d", job.CoverageWF)
+		if path := findFile(outDir, covDD); path != "" {
+			if hit, err := readCoverage(path, e.Runner.Mode(), e.Runner.CodePage()); err == nil {
+				res.RulesHit, res.Measured = hit, true
+			}
+		}
+		outs = withoutDD(outs, covDD)
+	}
+	// Terminó con RC distinto de 0, no generó ninguna salida y ese RC no era el esperado: el
+	// programa no llegó a correr (no está catalogado, falta un módulo, el runner no lo conoce).
+	// Es un ERROR de ejecución, no un resultado del programa que se pueda aprobar o comparar.
+	if r.RC != 0 && len(res.Outputs) == 0 && (c.Expect.RC == nil || *c.Expect.RC != r.RC) {
+		res.Status = Error
+		res.Error = fmt.Sprintf("El programa no llegó a ejecutarse: terminó con RC %d %s y no generó ninguna salida.", r.RC, r.Abend)
+		if last := lastLine(r.Log); last != "" {
+			res.Error += " Último mensaje: " + last
+		}
+		return res
+	}
 	res.Checks = compare.Verify(compare.Expectations{RC: c.Expect.RC, Texts: c.Expect.Texts, NotTexts: c.Expect.NotTexts, MinRecords: c.Expect.MinRecords, Records: c.Expect.Records},
 		r.RC, r.Abend, outs)
 
@@ -567,6 +596,9 @@ func (e *Engine) runCase(ctx context.Context, p *Program, run *Run, c casegen.Ca
 		capDD := fmt.Sprintf("CMWKF%02d", e.Cfg.Adabas.WorkFile)
 		if hasDD(baseOuts, capDD) != hasDD(outs, capDD) {
 			baseOuts, outs = withoutDD(baseOuts, capDD), withoutDD(outs, capDD)
+		}
+		if wf := e.coverageWF(p.Analysis, 0); wf > 0 {
+			baseOuts = withoutDD(baseOuts, fmt.Sprintf("CMWKF%02d", wf))
 		}
 		res.Diffs = compare.Files(baseOuts, outs, e.masks)
 		same := b.RC == r.RC && b.Abend == r.Abend
@@ -643,7 +675,7 @@ func (e *Engine) materializeFor(rn runner.Runner, mode string, p *Program, c cas
 	for _, r := range a.Reports {
 		job.Reports = append(job.Reports, r.Number)
 	}
-	return job, e.adabasMode(&job, mode, p, c, inDir)
+	return job, e.testCopy(&job, mode, p, c, inDir)
 }
 
 func hasDD(outs []compare.Output, dd string) bool {
@@ -657,38 +689,60 @@ func withoutDD(outs []compare.Output, dd string) []compare.Output {
 // CaptureWhat describe el work file de captura del Adabas simulado.
 const CaptureWhat = "Adabas SIMULADO: lo que el programa habría grabado (no se grabó)"
 
-// adabasMode decide si el caso graba en Adabas o corre la copia simulada: con mode "real" graban
-// todos; con "simulado", solo los casos marcados "escribir en Adabas" (con motivo).
-func (e *Engine) adabasMode(job *runner.Job, mode string, p *Program, c casegen.Case, inDir string) error {
-	if len(p.Analysis.Writes()) == 0 {
-		return nil
-	}
-	if mode == "real" {
-		job.Adabas = "real"
-		return nil
-	}
-	if c.AdabasReal {
-		if strings.TrimSpace(c.AdabasReason) == "" {
-			return errors.New("el caso está marcado para escribir en Adabas y falta el motivo")
+// testCopy decide qué programa corre el caso: el original o una copia de prueba con Adabas
+// simulado (si graba: con modo "real" graban todos; con "simulado", solo los casos marcados
+// "escribir en Adabas", con motivo) y con las sondas de cobertura (cobertura.medir).
+func (e *Engine) testCopy(job *runner.Job, mode string, p *Program, c casegen.Case, inDir string) error {
+	opt := natural.CopyOptions{}
+	if len(p.Analysis.Writes()) > 0 {
+		switch {
+		case mode == "real":
+			job.Adabas = "real"
+		case c.AdabasReal:
+			if strings.TrimSpace(c.AdabasReason) == "" {
+				return errors.New("el caso está marcado para escribir en Adabas y falta el motivo")
+			}
+			job.Adabas = "real"
+		default:
+			job.Adabas = "simulado"
+			opt.SimulateWF = e.Cfg.Adabas.WorkFile
 		}
-		job.Adabas = "real"
+	}
+	opt.CoverageWF = e.coverageWF(p.Analysis, opt.SimulateWF)
+	if opt.SimulateWF == 0 && opt.CoverageWF == 0 {
 		return nil
 	}
 	src, err := e.mainSource(p.Name)
 	if err != nil {
 		return err
 	}
-	wf := e.Cfg.Adabas.WorkFile
-	sim, _, err := natural.Simulate(src, p.Analysis, wf)
-	if err != nil {
+	out, probes, err := natural.TestCopy(src, p.Analysis, opt)
+	if err != nil && opt.SimulateWF > 0 {
 		return fmt.Errorf("no se pudo simular Adabas: %w (si este caso necesita grabar de verdad, marcalo \"escribir en Adabas\" con el motivo)", err)
 	}
-	path := filepath.Join(inDir, p.Name+"-SIMULADO.NSP")
-	if err := os.WriteFile(path, []byte(sim), 0o644); err != nil {
+	if err != nil { // no se pudo instrumentar (p. ej. modo reporte sin DEFINE DATA): corre el original
+		return nil
+	}
+	if opt.SimulateWF == 0 && (probes == nil || len(probes.Rules) == 0) {
+		return nil
+	}
+	name := p.Name + "-COBERTURA.NSP"
+	if opt.SimulateWF > 0 {
+		name = p.Name + "-SIMULADO.NSP"
+	}
+	path := filepath.Join(inDir, name)
+	if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
 		return err
 	}
-	job.Adabas, job.Source, job.CaptureWF = "simulado", path, wf
-	job.Outputs = append(job.Outputs, runner.File{DD: fmt.Sprintf("CMWKF%02d", wf), LRECL: natural.CaptureLRECL, What: CaptureWhat})
+	job.Source = path
+	if opt.SimulateWF > 0 {
+		job.CaptureWF = opt.SimulateWF
+		job.Outputs = append(job.Outputs, runner.File{DD: fmt.Sprintf("CMWKF%02d", opt.SimulateWF), LRECL: natural.CaptureLRECL, What: CaptureWhat})
+	}
+	if probes != nil && len(probes.Rules) > 0 {
+		job.CoverageWF = opt.CoverageWF
+		job.Outputs = append(job.Outputs, runner.File{DD: fmt.Sprintf("CMWKF%02d", opt.CoverageWF), LRECL: natural.CoverageLRECL, What: CoverageWhat})
+	}
 	return nil
 }
 
@@ -761,7 +815,7 @@ func ScreenLines(screens []map[string]string, fields []string, cfg runner.Online
 			if ok {
 				hasData = true
 			}
-			vals[i] = v
+			vals[i] = strings.TrimPrefix(v, codec.RawPrefix) // en pantalla se tipea tal cual
 		}
 		if hasData {
 			lines = append(lines, strings.Join(vals, delim))
@@ -786,7 +840,7 @@ func (e *Engine) codecFor(a *natural.Analysis, wf natural.WorkFile, mode, cp str
 		}
 		fields = append(fields, f)
 	}
-	return codec.Codec{Fields: fields, Mode: mode, CodePage: cp}, nil
+	return codec.Codec{Fields: fields, Refs: wf.Fields, Mode: mode, CodePage: cp}, nil
 }
 
 func (e *Engine) countRecords(p *Program, dd, path string) int {
@@ -829,7 +883,16 @@ func (e *Engine) decodeOutputs(a *natural.Analysis, dir, mode, cp string) []comp
 			continue
 		}
 		o := compare.Output{DD: dd}
-		if len(a.Writes()) > 0 && dd == fmt.Sprintf("CMWKF%02d", e.Cfg.Adabas.WorkFile) {
+		if wf := e.coverageWF(a, 0); wf > 0 && dd == fmt.Sprintf("CMWKF%02d", wf) {
+			o.Kind, o.What, o.Columns = "workfile", CoverageWhat, []string{"regla"}
+			if hit, err := readCoverage(filepath.Join(dir, en.Name()), mode, cp); err != nil {
+				o.Error = err.Error()
+			} else {
+				for _, id := range hit {
+					o.Rows = append(o.Rows, []string{id})
+				}
+			}
+		} else if len(a.Writes()) > 0 && dd == fmt.Sprintf("CMWKF%02d", e.Cfg.Adabas.WorkFile) {
 			o.Kind, o.What, o.Columns = "workfile", CaptureWhat, natural.CaptureColumns
 			var err error
 			if o.Rows, err = decodeCapture(data, mode, cp); err != nil {
@@ -1071,4 +1134,14 @@ func LoadConfig(root string) (runner.Config, error) {
 		return cfg, fmt.Errorf("ntl.json: %w", err)
 	}
 	return withDefaults(file, cfg), nil
+}
+
+// lastLine devuelve la última línea no vacía de un log (recortada), para explicar un error.
+func lastLine(log string) string {
+	lines := strings.Split(strings.TrimSpace(log), "\n")
+	l := strings.TrimSpace(lines[len(lines)-1])
+	if len(l) > 300 {
+		l = l[:300] + "…"
+	}
+	return l
 }
