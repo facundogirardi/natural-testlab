@@ -3,3 +3,4 @@ frontend/dist/
 pruebas/
 *.exe
 .env
+*.tsbuildinfo
