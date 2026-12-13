@@ -111,6 +111,7 @@ export interface CaseResult {
 
 export interface Run {
   id: string;
+  adabas?: "simulado" | "real";
   programa: string;
   inicio: string;
   fin: string;

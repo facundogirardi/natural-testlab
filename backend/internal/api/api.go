@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"natural-testlab/internal/casegen"
@@ -55,7 +56,7 @@ func (s *Server) Handler(staticDir string) http.Handler {
 func (s *Server) config(w http.ResponseWriter, _ *http.Request) {
 	reply(w, map[string]any{
 		"entorno": s.Engine.Runner.Name(), "formato": s.Engine.Runner.Mode(), "runner": s.Engine.Cfg.Runner,
-		"usuario_por_header": s.UserHeader != "", "raiz": s.Engine.Store.Root,
+		"usuario_por_header": s.UserHeader != "", "raiz": s.Engine.Store.Root, "adabas": s.Engine.Cfg.Adabas.Mode,
 	})
 }
 
@@ -219,10 +220,15 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Cases []string `json:"casos"`
+		Cases  []string `json:"casos"`
+		Adabas string   `json:"adabas"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body)
-	run, err := s.Engine.RunCases(r.Context(), p.Name, body.Cases)
+	if body.Adabas != "" && !slices.Contains(engine.AdabasModes, body.Adabas) {
+		fail(w, http.StatusBadRequest, "adabas tiene que ser simulado o real")
+		return
+	}
+	run, err := s.Engine.RunCasesWith(r.Context(), p.Name, body.Cases, engine.RunOptions{Adabas: body.Adabas})
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err.Error())
 		return

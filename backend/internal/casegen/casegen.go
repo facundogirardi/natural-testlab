@@ -134,6 +134,16 @@ func (g *gen) candidates(name string) []string {
 			if c.Field != name || c.Value == "" {
 				continue
 			}
+			if c.Op == "MASK" || c.Op == "NOT MASK" {
+				if toks, ok := parseMask(c.Value); ok {
+					good, bad := maskValues(toks)
+					add(good)
+					for _, k := range sortedKeys(bad) {
+						add(bad[k])
+					}
+				}
+				continue
+			}
 			v := unquote(c.Value)
 			add(v)
 			if numeric {
@@ -289,8 +299,11 @@ func unquote(v string) string {
 
 // eval dice si el valor cumple la comparación. ok = false si no se puede evaluar.
 func eval(c natural.Comparison, v string, f *natural.Field) (result, ok bool) {
-	if c.ValueField != "" || c.Op == "MASK" || c.Op == "NOT MASK" {
+	if c.ValueField != "" {
 		return false, false
+	}
+	if c.Op == "MASK" || c.Op == "NOT MASK" {
+		return evalMask(c, v, f)
 	}
 	if c.Op == "IS" || c.Op == "IS NOT" {
 		_, err := strconv.ParseFloat(strings.TrimSpace(v), 64)

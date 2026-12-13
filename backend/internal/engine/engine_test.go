@@ -130,7 +130,7 @@ func TestCicloBatch(t *testing.T) {
 			}
 		}
 	}
-	if len(failed) == 0 || !strings.Contains(strings.Join(failed, "|"), "Límite de la regla R4") {
+	if len(failed) == 0 || !strings.Contains(strings.Join(failed, "|"), "Límite de #IMPORTE > 1000000: #IMPORTE = 1000000") {
 		t.Fatalf("el bug no se detectó en el caso límite: %v", failed)
 	}
 	files, err := e.Files("CTAS0020", run3.ID, "C08")

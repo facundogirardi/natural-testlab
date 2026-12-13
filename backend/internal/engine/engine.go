@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -354,6 +355,7 @@ type Run struct {
 	CodePage   string       `json:"code_page,omitempty"`
 	SourceHash string       `json:"fuente_sha256"`
 	Summary    Summary      `json:"resumen"`
+	Adabas     string       `json:"adabas,omitempty"` // modo de la corrida si el programa graba: simulado | real
 	Results    []CaseResult `json:"resultados"`
 	Approvals  []Approval   `json:"aprobaciones,omitempty"`
 }
@@ -379,8 +381,32 @@ func (e *Engine) Baseline(prog string) (map[string]BaselineEntry, error) {
 	return m, err
 }
 
-// RunCases ejecuta los casos (todos si ids está vacío).
+// RunOptions son las opciones de una corrida.
+type RunOptions struct {
+	// Adabas: "simulado" o "real" (si el programa graba); vacío = adabas.modo de ntl.json.
+	Adabas string
+}
+
+// AdabasModes son los valores posibles del modo Adabas.
+var AdabasModes = []string{"simulado", "real"}
+
+// RunCases ejecuta los casos (todos si ids está vacío) con el modo Adabas de ntl.json.
 func (e *Engine) RunCases(ctx context.Context, prog string, ids []string) (*Run, error) {
+	return e.RunCasesWith(ctx, prog, ids, RunOptions{})
+}
+
+// RunCasesWith ejecuta los casos con opciones.
+func (e *Engine) RunCasesWith(ctx context.Context, prog string, ids []string, opt RunOptions) (*Run, error) {
+	mode := opt.Adabas
+	if mode == "" {
+		mode = e.Cfg.Adabas.Mode
+	}
+	if mode == "" {
+		mode = "simulado"
+	}
+	if !slices.Contains(AdabasModes, mode) {
+		return nil, fmt.Errorf("modo Adabas %q inválido: usá simulado o real", mode)
+	}
 	defer e.Store.Lock()()
 	p, err := e.Load(prog)
 	if err != nil {
@@ -398,6 +424,9 @@ func (e *Engine) RunCases(ctx context.Context, prog string, ids []string) (*Run,
 	run := &Run{
 		ID: now.Format("20060102-150405"), Program: prog, Started: now, Runner: e.Runner.Name(),
 		Mode: e.Runner.Mode(), CodePage: e.Runner.CodePage(), SourceHash: p.SourceHash,
+	}
+	if len(p.Analysis.Writes()) > 0 {
+		run.Adabas = mode
 	}
 	if runs, _ := e.Store.Runs(prog); len(runs) > 0 && runs[0] >= run.ID {
 		run.ID = runs[0] + "-2" // dos corridas en el mismo segundo
@@ -447,7 +476,7 @@ func (e *Engine) runCase(ctx context.Context, p *Program, run *Run, c casegen.Ca
 			return res
 		}
 	}
-	job, err := e.materialize(p, c, inDir, outDir)
+	job, err := e.materializeFor(e.Runner, run.Adabas, p, c, inDir, outDir)
 	if err != nil {
 		res.Status, res.Error = Error, "No se pudieron armar las entradas: "+err.Error()
 		return res
@@ -492,6 +521,12 @@ func (e *Engine) runCase(ctx context.Context, p *Program, run *Run, c casegen.Ca
 		res.Baseline = b.RunID
 		baseDir, _ := e.Store.Path(p.Name, "linea-base", c.ID)
 		baseOuts := e.decodeOutputs(p.Analysis, baseDir, b.Mode, e.Runner.CodePage())
+		// la captura del Adabas simulado se compara solo si las dos corridas la tienen (si una fue
+		// en modo real, no hay captura: no es una diferencia del programa)
+		capDD := fmt.Sprintf("CMWKF%02d", e.Cfg.Adabas.WorkFile)
+		if hasDD(baseOuts, capDD) != hasDD(outs, capDD) {
+			baseOuts, outs = withoutDD(baseOuts, capDD), withoutDD(outs, capDD)
+		}
 		res.Diffs = compare.Files(baseOuts, outs, e.masks)
 		same := b.RC == r.RC && b.Abend == r.Abend
 		if !same {
@@ -510,11 +545,7 @@ func (e *Engine) runCase(ctx context.Context, p *Program, run *Run, c casegen.Ca
 }
 
 // materialize escribe los archivos de entrada del caso.
-func (e *Engine) materialize(p *Program, c casegen.Case, inDir, outDir string) (runner.Job, error) {
-	return e.materializeFor(e.Runner, p, c, inDir, outDir)
-}
-
-func (e *Engine) materializeFor(rn runner.Runner, p *Program, c casegen.Case, inDir, outDir string) (runner.Job, error) {
+func (e *Engine) materializeFor(rn runner.Runner, mode string, p *Program, c casegen.Case, inDir, outDir string) (runner.Job, error) {
 	a := p.Analysis
 	job := runner.Job{Program: p.Name, CaseID: c.ID, Kind: a.Kind, InputDir: inDir, OutputDir: outDir}
 	ext := ".txt"
@@ -571,15 +602,28 @@ func (e *Engine) materializeFor(rn runner.Runner, p *Program, c casegen.Case, in
 	for _, r := range a.Reports {
 		job.Reports = append(job.Reports, r.Number)
 	}
-	return job, e.adabasMode(&job, p, c, inDir)
+	return job, e.adabasMode(&job, mode, p, c, inDir)
+}
+
+func hasDD(outs []compare.Output, dd string) bool {
+	return slices.ContainsFunc(outs, func(o compare.Output) bool { return o.DD == dd })
+}
+
+func withoutDD(outs []compare.Output, dd string) []compare.Output {
+	return slices.DeleteFunc(slices.Clone(outs), func(o compare.Output) bool { return o.DD == dd })
 }
 
 // CaptureWhat describe el work file de captura del Adabas simulado.
 const CaptureWhat = "Adabas SIMULADO: lo que el programa habría grabado (no se grabó)"
 
-// adabasMode decide si el caso graba en Adabas o corre la copia simulada.
-func (e *Engine) adabasMode(job *runner.Job, p *Program, c casegen.Case, inDir string) error {
+// adabasMode decide si el caso graba en Adabas o corre la copia simulada: con mode "real" graban
+// todos; con "simulado", solo los casos marcados "escribir en Adabas" (con motivo).
+func (e *Engine) adabasMode(job *runner.Job, mode string, p *Program, c casegen.Case, inDir string) error {
 	if len(p.Analysis.Writes()) == 0 {
+		return nil
+	}
+	if mode == "real" {
+		job.Adabas = "real"
 		return nil
 	}
 	if c.AdabasReal {

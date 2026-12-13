@@ -56,7 +56,7 @@ func TestCasosBatch(t *testing.T) {
 		t.Fatalf("esperado del tipo inválido: %+v", tipo.Expect)
 	}
 
-	lim := byTitle(cases, "Límite de la regla")
+	lim := byTitle(cases, "Límite de ")
 	if lim == nil {
 		t.Fatal("faltan casos límite")
 	}

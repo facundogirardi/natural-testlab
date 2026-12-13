@@ -118,9 +118,20 @@ func Zip(w io.Writer, e *engine.Engine, prog, runID string) error {
 		return err
 	}
 	prefix := fmt.Sprintf("%s-%s/", prog, runID)
-	var md bytes.Buffer
-	if err := Markdown(&md, e, prog, runID); err != nil {
+	ev, err := Evidence(e, prog, runID)
+	if err != nil {
 		return err
+	}
+	var md bytes.Buffer
+	if err := MarkdownWithEvidence(&md, e, prog, runID, "", ev); err != nil {
+		return err
+	}
+	for _, f := range ev { // los CSV legibles; los originales van abajo con la carpeta de la corrida
+		if strings.HasSuffix(f.Path, ".csv") {
+			if err := add(prefix+f.Path, f.Data); err != nil {
+				return err
+			}
+		}
 	}
 	if err := add(prefix+"reporte.md", md.Bytes()); err != nil {
 		return err

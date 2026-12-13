@@ -1,8 +1,10 @@
 package api
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -107,6 +109,31 @@ func TestCycle(t *testing.T) {
 	}
 	if w := do(t, h, "GET", url+"/reporte.html", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "Ana") {
 		t.Fatalf("reporte: %d", w.Code)
+	}
+	if w := do(t, h, "GET", url+"/paquete.zip", nil, nil); w.Code != 200 {
+		t.Fatalf("zip: %d", w.Code)
+	} else {
+		zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var csvs, md int
+		for _, f := range zr.File {
+			if strings.HasSuffix(f.Name, ".csv") {
+				csvs++
+			}
+			if strings.HasSuffix(f.Name, "/reporte.md") {
+				rc, _ := f.Open()
+				b, _ := io.ReadAll(rc)
+				rc.Close()
+				if strings.Contains(string(b), "[CSV](") {
+					md++
+				}
+			}
+		}
+		if csvs == 0 || md != 1 {
+			t.Fatalf("el paquete debería tener los CSV de evidencia (%d) y el reporte.md con links (%d)", csvs, md)
+		}
 	}
 	if w := do(t, h, "GET", url+"/reporte.md", nil, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "## Resumen de casos") || !strings.Contains(w.Body.String(), "Ana") {
 		t.Fatalf("reporte md: %d\n%s", w.Code, w.Body.String())

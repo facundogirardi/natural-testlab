@@ -2,7 +2,7 @@
 //
 //	ntl analizar FUENTE [-I carpeta] [-json]   analiza un programa y muestra los casos que generaría
 //	ntl importar FUENTE [DATA-AREAS...]        lo carga en la raíz de trabajo con sus casos
-//	ntl probar PROGRAMA [-casos C01,C02]       ejecuta los casos y compara con la línea base
+//	ntl probar PROGRAMA [-casos ...] [-adabas simulado|real]  ejecuta y compara con la línea base
 //	ntl aprobar PROGRAMA CORRIDA -por NOMBRE   aprueba la corrida (pasa a ser la línea base)
 //	ntl reporte PROGRAMA CORRIDA [-o archivo]  genera el reporte Markdown (o .html, .zip)
 //	ntl preparar PROGRAMA -o CARPETA          arma entradas EBCDIC y JCL para el host, sin enviar nada
@@ -39,7 +39,8 @@ const usage = `ntl - pruebas de programas Natural/Adabas
 Uso:
   ntl analizar FUENTE [-I carpeta] [-json]    analiza y muestra los casos que generaría
   ntl importar FUENTE [DATA-AREAS...]         carga el programa y genera sus casos
-  ntl probar PROGRAMA [-casos C01,C02]        ejecuta los casos y compara con la línea base
+  ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real]
+                                              ejecuta los casos y compara con la línea base
   ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-comentario TEXTO] [-rechazar] [-casos C01,C02]
   ntl reporte PROGRAMA CORRIDA [-o archivo.md|archivo.html|archivo.zip]
   ntl preparar PROGRAMA -o CARPETA [-casos C01,C02] [-hlq HLQ]
@@ -209,9 +210,10 @@ func importar(e *engine.Engine, args []string) (int, error) {
 func probar(e *engine.Engine, args []string) (int, error) {
 	fs := flag.NewFlagSet("probar", flag.ContinueOnError)
 	casos := fs.String("casos", "", "casos a ejecutar")
+	adabas := fs.String("adabas", "", "simulado | real: si los STORE/UPDATE/DELETE graban en Adabas (por defecto, adabas.modo de ntl.json)")
 	pos, err := parse(fs, args)
 	if err != nil || len(pos) != 1 {
-		return 2, errors.New("uso: ntl probar PROGRAMA [-casos C01,C02]")
+		return 2, errors.New("uso: ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real]")
 	}
 	var ids []string
 	if *casos != "" {
@@ -219,11 +221,18 @@ func probar(e *engine.Engine, args []string) (int, error) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	r, err := e.RunCases(ctx, strings.ToUpper(pos[0]), ids)
+	r, err := e.RunCasesWith(ctx, strings.ToUpper(pos[0]), ids, engine.RunOptions{Adabas: *adabas})
 	if err != nil {
 		return 2, err
 	}
-	fmt.Printf("Corrida %s · %s · %d casos\n\n", r.ID, r.Runner, r.Summary.Total)
+	fmt.Printf("Corrida %s · %s · %d casos\n", r.ID, r.Runner, r.Summary.Total)
+	switch r.Adabas {
+	case "real":
+		fmt.Println("⚠ Adabas: REAL. Los STORE/UPDATE/DELETE grabaron en la base.")
+	case "simulado":
+		fmt.Println("Adabas: simulado (no se grabó nada; ver la salida «Adabas SIMULADO»).")
+	}
+	fmt.Println()
 	for _, c := range r.Results {
 		fmt.Printf("  %-8s %s  %s\n", c.Status, c.CaseID, c.Title)
 		if c.Error != "" {
@@ -231,7 +240,11 @@ func probar(e *engine.Engine, args []string) (int, error) {
 		}
 		for _, ch := range c.Checks {
 			if !ch.OK {
-				fmt.Printf("           ✖ %s %s\n", ch.What, ch.Detail)
+				if ch.Detail != "" {
+					fmt.Printf("           ✖ %s (%s)\n", ch.What, ch.Detail)
+				} else {
+					fmt.Printf("           ✖ %s\n", ch.What)
+				}
 			}
 		}
 		for _, d := range c.Diffs {
@@ -303,7 +316,26 @@ func reporte(e *engine.Engine, args []string) (int, error) {
 	case ".html", ".htm":
 		err = report.HTML(w, e, prog, pos[1])
 	default:
-		err = report.Markdown(w, e, prog, pos[1])
+		if *out == "" {
+			err = report.Markdown(w, e, prog, pos[1])
+			break
+		}
+		// junto al .md, la carpeta de evidencia con las entradas y salidas de cada caso
+		var ev []report.EvidenceFile
+		if ev, err = report.Evidence(e, prog, pos[1]); err != nil {
+			break
+		}
+		dir := strings.TrimSuffix(*out, filepath.Ext(*out)) + "-evidencia"
+		if err = os.RemoveAll(dir); err != nil {
+			break
+		}
+		if err = report.WriteEvidence(dir, ev); err != nil {
+			break
+		}
+		err = report.MarkdownWithEvidence(w, e, prog, pos[1], filepath.Base(dir), ev)
+		if err == nil {
+			fmt.Printf("Evidencia: %s (%d archivos)\n", dir, len(ev))
+		}
 	}
 	if err != nil {
 		return 2, err

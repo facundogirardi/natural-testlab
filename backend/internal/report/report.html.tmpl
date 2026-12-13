@@ -39,7 +39,7 @@
   <p class="muted">natural-testlab · reporte de prueba</p>
   <h1>{{.Program.Name}} <span class="muted">· {{.Program.Analysis.Kind}}</span></h1>
   <p class="muted">Corrida <span class="mono">{{.Run.ID}}</span> · {{date .Run.Started}} · entorno: {{.Run.Runner}} ({{.Run.Mode}}{{if .Run.CodePage}}, {{.Run.CodePage}}{{end}})
-    · fuente SHA-256 <span class="mono">{{short .Run.SourceHash}}</span></p>
+    · fuente SHA-256 <span class="mono">{{short .Run.SourceHash}}</span>{{if eq .Run.Adabas "simulado"}} · Adabas: simulado{{else if eq .Run.Adabas "real"}} · <b class="st fail">Adabas: REAL (grabó en la base)</b>{{end}}</p>
 
   <div class="tiles">
     <div class="tile"><span class="muted">Casos</span><b>{{.Run.Summary.Total}}</b></div>

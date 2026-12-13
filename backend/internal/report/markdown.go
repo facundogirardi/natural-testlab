@@ -15,6 +15,32 @@ const maxRowsMD = 50
 // Markdown escribe el reporte de una corrida en Markdown (se lee en el repositorio, en un PR o
 // en cualquier visor, y se puede versionar junto a la evidencia de la prueba).
 func Markdown(w io.Writer, e *engine.Engine, prog, runID string) error {
+	return markdown(w, e, prog, runID, "", nil)
+}
+
+// MarkdownWithEvidence es el reporte con links a la evidencia (ver Evidence), que está en la
+// carpeta base relativa al reporte ("" = la misma carpeta).
+func MarkdownWithEvidence(w io.Writer, e *engine.Engine, prog, runID, base string, files []EvidenceFile) error {
+	return markdown(w, e, prog, runID, base, evidenceLinks(files))
+}
+
+func markdown(w io.Writer, e *engine.Engine, prog, runID, base string, links map[string][2]string) error {
+	linkFor := func(caseID, sub string) func(string) string {
+		return func(dd string) string {
+			l, ok := links[caseID+"/"+sub+"/"+dd]
+			if !ok {
+				return ""
+			}
+			var s []string
+			if l[0] != "" {
+				s = append(s, fmt.Sprintf("[archivo](%s)", mdPath(base, l[0])))
+			}
+			if l[1] != "" {
+				s = append(s, fmt.Sprintf("[CSV](%s)", mdPath(base, l[1])))
+			}
+			return " · " + strings.Join(s, " · ")
+		}
+	}
 	v, err := build(e, prog, runID)
 	if err != nil {
 		return err
@@ -28,6 +54,19 @@ func Markdown(w io.Writer, e *engine.Engine, prog, runID string) error {
 		env += ", " + run.CodePage
 	}
 	fmt.Fprintf(&b, "- **Entorno:** %s (%s)\n", run.Runner, env)
+	switch run.Adabas {
+	case "simulado":
+		b.WriteString("- **Adabas:** simulado (parámetro de la corrida): los STORE/UPDATE/DELETE no grabaron\n")
+	case "real":
+		b.WriteString("- **Adabas:** ⚠ **REAL** (parámetro de la corrida): los STORE/UPDATE/DELETE grabaron en la base\n")
+	}
+	if links != nil {
+		dir := base
+		if dir == "" {
+			dir = "."
+		}
+		fmt.Fprintf(&b, "- **Evidencia:** [%s/](%s/): por caso, las entradas y las salidas tal como las grabó el programa, y cada work file en CSV\n", dir, mdPath(dir, ""))
+	}
 	fmt.Fprintf(&b, "- **Fuente (SHA-256):** `%s`\n\n", run.SourceHash)
 
 	s := run.Summary
@@ -134,9 +173,9 @@ func Markdown(w io.Writer, e *engine.Engine, prog, runID string) error {
 		list(&b, "A verificar por el usuario", c.Case.Expect.Notes)
 		if c.Files != nil {
 			b.WriteString("#### Entradas\n\n")
-			outputs(&b, c.Files.Inputs, "Vacíos")
+			outputs(&b, c.Files.Inputs, "Vacíos", linkFor(r.CaseID, "entradas"))
 			b.WriteString("#### Salidas\n\n")
-			outputs(&b, c.Files.Outputs, "Sin registros")
+			outputs(&b, c.Files.Outputs, "Sin registros", linkFor(r.CaseID, "salidas"))
 		}
 		if len(r.Checks) > 0 {
 			b.WriteString("#### Verificaciones\n\n")
@@ -185,7 +224,7 @@ func list(b *strings.Builder, title string, items []string) {
 	b.WriteString("\n")
 }
 
-func outputs(b *strings.Builder, outs []compare.Output, empty string) {
+func outputs(b *strings.Builder, outs []compare.Output, empty string, link func(dd string) string) {
 	n := 0
 	var vacios []string
 	for _, o := range outs {
@@ -204,6 +243,7 @@ func outputs(b *strings.Builder, outs []compare.Output, empty string) {
 			continue
 		}
 		fmt.Fprintf(b, "**%s** (%s): %d registro(s)", o.What, o.DD, o.Records())
+		b.WriteString(link(o.DD))
 		if o.Error != "" {
 			fmt.Fprintf(b, " · %s", o.Error)
 		}
@@ -299,4 +339,14 @@ func fence(b *strings.Builder, text string) {
 		f += "`"
 	}
 	b.WriteString(f + "\n" + strings.TrimRight(text, "\n") + "\n" + f + "\n\n")
+}
+
+// mdPath arma un link relativo (con espacios escapados).
+func mdPath(base, p string) string {
+	if base != "" && p != "" {
+		p = base + "/" + p
+	} else if base != "" {
+		p = base
+	}
+	return strings.ReplaceAll(strings.TrimSuffix(p, "/"), " ", "%20")
 }

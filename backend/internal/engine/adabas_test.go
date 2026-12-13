@@ -82,3 +82,31 @@ func TestAdabasSimulado(t *testing.T) {
 		}
 	}
 }
+
+func TestAdabasModoCorrida(t *testing.T) {
+	e := setup(t)
+	importExample(t, e, "CLIM0100.NSP")
+	c, err := e.SaveCase("CLIM0100", casegen.Case{Title: "Baja", Kind: "regla",
+		Screens: []map[string]string{{"#NRO-CLIENTE": "12345", "#TIPO-DOC": "DNI", "#OPCION": "B"}, {casegen.KeyField: "PF3"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.RunCasesWith(context.Background(), "CLIM0100", []string{c.ID}, RunOptions{Adabas: "a veces"}); err == nil {
+		t.Fatal("debería rechazar un modo inválido")
+	}
+	sim, err := e.RunCases(context.Background(), "CLIM0100", []string{c.ID}) // ntl.json: simulado
+	if err != nil || sim.Adabas != "simulado" || sim.Results[0].Adabas != "simulado" {
+		t.Fatalf("por defecto simulado: %+v %v", sim, err)
+	}
+	if _, err := e.Approve("CLIM0100", sim.ID, "aprobado", "Ana", "", []string{c.ID}); err != nil {
+		t.Fatal(err)
+	}
+	realRun, err := e.RunCasesWith(context.Background(), "CLIM0100", []string{c.ID}, RunOptions{Adabas: "real"})
+	if err != nil || realRun.Adabas != "real" || realRun.Results[0].Adabas != "real" {
+		t.Fatalf("modo real: %+v %v", realRun, err)
+	}
+	// la línea base simulada tiene la captura y la corrida real no: no es una diferencia
+	if r := realRun.Results[0]; r.Status != Passed {
+		t.Fatalf("con línea base simulada y corrida real debería pasar: %s %+v", r.Status, r.Diffs)
+	}
+}

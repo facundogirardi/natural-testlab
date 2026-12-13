@@ -28,7 +28,7 @@ export default function RunPage({ prog, runId, config }: { prog: string; runId: 
           <a className="small" href={`#/p/${encodeURIComponent(prog)}/corridas`}>← {prog}</a>
           <h1>Corrida <span className="mono">{run.id}</span></h1>
           <p className="muted small">
-            {fmtDate(run.inicio)} · entorno {run.entorno} · formato {run.formato}{run.code_page ? ` (${run.code_page})` : ""} · fuente <span className="mono">{run.fuente_sha256.slice(0, 12)}</span>
+            {fmtDate(run.inicio)} · entorno {run.entorno} · formato {run.formato}{run.code_page ? ` (${run.code_page})` : ""} · fuente <span className="mono">{run.fuente_sha256.slice(0, 12)}</span>{run.adabas === "simulado" && " · Adabas simulado"}{run.adabas === "real" && <b className="error-text"> · Adabas REAL (grabó en la base)</b>}
           </p>
         </div>
         <div className="actions">

@@ -13,6 +13,7 @@ export default function ProgramPage({ prog, tab, config }: { prog: string; tab: 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<Case | "nuevo" | null>(null);
   const [running, setRunning] = useState(false);
+  const [adabas, setAdabas] = useState<"simulado" | "real">("simulado");
 
   const load = () =>
     api.get<ProgramDetail>(progUrl(prog)).then((d) => { setP(d); setError(""); }).catch((e: Error) => setError(e.message));
@@ -21,13 +22,15 @@ export default function ProgramPage({ prog, tab, config }: { prog: string; tab: 
   if (error) return <p className="error">{error}</p>;
   if (!p) return <p className="muted">Cargando…</p>;
   const a = p.analisis;
+  const writes = a.adabas.some((d) => ["STORE", "UPDATE", "DELETE"].includes(d.sentencia));
   const base = (tab: string) => `#/p/${encodeURIComponent(prog)}/${tab}`;
 
   async function run(ids: string[]) {
+    if (writes && adabas === "real" && !confirm("Los casos van a GRABAR en Adabas de verdad (STORE/UPDATE/DELETE). ¿Seguro?")) return;
     setRunning(true);
     setError("");
     try {
-      const r = await api.post<Run>(`${progUrl(prog)}/corridas`, { casos: ids });
+      const r = await api.post<Run>(`${progUrl(prog)}/corridas`, { casos: ids, ...(writes ? { adabas } : {}) });
       location.hash = `#/p/${encodeURIComponent(prog)}/corrida/${r.id}`;
     } catch (e) {
       setError((e as Error).message);
@@ -66,6 +69,15 @@ export default function ProgramPage({ prog, tab, config }: { prog: string; tab: 
           </p>
         </div>
         <div className="actions">
+          {writes && (
+            <label className="check" title="Por defecto la prueba simula las grabaciones: no toca la base.">
+              Adabas:
+              <select value={adabas} onChange={(e) => setAdabas(e.target.value as "simulado" | "real")}>
+                <option value="simulado">simulado (no graba)</option>
+                <option value="real">real (graba en la base)</option>
+              </select>
+            </label>
+          )}
           <button onClick={() => run([])} disabled={running || runnable.length === 0} className="primary">
             {running ? "Ejecutando…" : `▶ Ejecutar todos (${runnable.length})`}
           </button>

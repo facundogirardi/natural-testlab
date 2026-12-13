@@ -164,3 +164,4 @@ fieldset > button { margin-top: 0.4rem; }
 .modal { background: var(--surface); border-radius: var(--radius); padding: 1.2rem 1.5rem; width: min(1100px, 100%); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3); }
 .modal-head { display: flex; justify-content: space-between; align-items: center; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1rem; }
+.error-text { color: var(--critical, #c0392b); }

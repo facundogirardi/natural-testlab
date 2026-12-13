@@ -63,7 +63,7 @@ func (e *Engine) Prepare(prog, dir string, ids []string, hlqDefault string) ([]P
 		if err := os.MkdirAll(inDir, 0o755); err != nil {
 			return nil, err
 		}
-		job, err := e.materializeFor(z, p, c, inDir, filepath.Join(pr.Dir, "salidas"))
+		job, err := e.materializeFor(z, e.Cfg.Adabas.Mode, p, c, inDir, filepath.Join(pr.Dir, "salidas"))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", c.ID, err)
 		}

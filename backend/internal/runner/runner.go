@@ -29,7 +29,8 @@ type Config struct {
 // UPDATE y DELETE se simulan: se corre una copia del programa que, en lugar de grabar, deja lo que
 // habría grabado en un work file. Solo los casos marcados "escribir en Adabas" graban de verdad.
 type AdabasConfig struct {
-	WorkFile int `json:"work_file_simulacion"` // work file de captura, por defecto 32
+	Mode     string `json:"modo"`                 // simulado (por defecto) | real: si las pruebas graban en Adabas
+	WorkFile int    `json:"work_file_simulacion"` // work file de captura, por defecto 32
 }
 
 // OnlineConfig dice cómo se alimentan los INPUT cuando un online corre en batch (CMOBJIN).
@@ -55,7 +56,7 @@ func DefaultConfig() Config {
 		Command: CommandConfig{Args: []string{"./mi-programa", "{programa}"}, TimeoutSec: 120},
 		Zowe:    DefaultZowe(),
 		Online:  OnlineConfig{Delimiter: ",", KeyPrefix: "%K"},
-		Adabas:  AdabasConfig{WorkFile: 32},
+		Adabas:  AdabasConfig{Mode: "simulado", WorkFile: 32},
 		Masks: []string{
 			`\b\d{2}/\d{2}/\d{2,4}\b`,  // fechas dd/mm/aa
 			`\b\d{2}:\d{2}(:\d{2})?\b`, // horas

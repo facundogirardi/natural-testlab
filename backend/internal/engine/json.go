@@ -38,6 +38,9 @@ func withDefaults(f, def runner.Config) runner.Config {
 	if f.Masks == nil {
 		f.Masks = def.Masks
 	}
+	if f.Adabas.Mode == "" {
+		f.Adabas.Mode = def.Adabas.Mode
+	}
 	if f.Adabas.WorkFile == 0 {
 		f.Adabas.WorkFile = def.Adabas.WorkFile
 	}

@@ -89,18 +89,8 @@ func (g *gen) batch() {
 				Expect:    g.expectFor(r),
 			})
 		}
-		if b, val := g.boundary(r); b != nil {
-			e := Expect{NotTexts: g.expectFor(r).Texts}
-			e.Notes = []string{fmt.Sprintf("Con %s = %s la regla %s NO se tiene que cumplir.", r.Comparisons[0].Field, val, r.ID)}
-			g.add(Case{
-				Title:     fmt.Sprintf("Límite de la regla %s: %s = %s", r.ID, r.Comparisons[0].Field, val),
-				Purpose:   "Valor límite: " + describe(r),
-				Kind:      "limite",
-				RuleID:    r.ID,
-				Line:      r.Line,
-				WorkFiles: g.records(b),
-				Expect:    e,
-			})
+		for _, x := range g.coverage(r, vs) {
+			g.add(g.coverageCase(r, x, Case{WorkFiles: g.records(x.vals)}))
 		}
 	}
 
@@ -206,16 +196,8 @@ func (g *gen) online() {
 				Expect:        g.expectFor(r),
 			})
 		}
-		if b, val := g.boundary(r); b != nil {
-			g.add(Case{
-				Title:   fmt.Sprintf("Límite de la regla %s: %s = %s", r.ID, r.Comparisons[0].Field, val),
-				Purpose: "Valor límite: " + describe(r),
-				Kind:    "limite",
-				RuleID:  r.ID,
-				Line:    r.Line,
-				Screens: screen(b),
-				Expect:  Expect{NotTexts: g.expectFor(r).Texts, Notes: []string{fmt.Sprintf("Con %s = %s la regla %s NO se tiene que cumplir.", r.Comparisons[0].Field, val, r.ID)}},
-			})
+		for _, x := range g.coverage(r, vs) {
+			g.add(g.coverageCase(r, x, Case{Screens: screen(x.vals), Preconditions: g.dbPreconditions(x.vals)}))
 		}
 	}
 	g.adabasRules(func(vals map[string]string) Case { return Case{Screens: screen(vals)} })
@@ -227,13 +209,13 @@ func (g *gen) subprogram() {
 	g.add(Case{Title: "Parámetros válidos (camino normal)", Purpose: describeValues(params(g.nominal)), Kind: "nominal",
 		Params: params(g.nominal), Preconditions: g.dbPreconditions(g.nominal), Expect: Expect{NotTexts: g.errorTexts(), Notes: []string{note}}})
 	for _, r := range g.inputRules() {
-		for _, v := range g.trigger(r) {
+		vs := g.trigger(r)
+		for _, v := range vs {
 			g.add(Case{Title: fmt.Sprintf("%s: %s", ruleLabel(r), changedOr(g.nominal, v, fieldsOf(r))), Purpose: describe(r), Kind: "regla",
 				RuleID: r.ID, Line: r.Line, Params: params(v), Expect: g.expectFor(r)})
 		}
-		if b, val := g.boundary(r); b != nil {
-			g.add(Case{Title: fmt.Sprintf("Límite de la regla %s: %s = %s", r.ID, r.Comparisons[0].Field, val), Purpose: "Valor límite: " + describe(r),
-				Kind: "limite", RuleID: r.ID, Line: r.Line, Params: params(b), Expect: Expect{NotTexts: g.expectFor(r).Texts}})
+		for _, x := range g.coverage(r, vs) {
+			g.add(g.coverageCase(r, x, Case{Params: params(x.vals)}))
 		}
 	}
 	g.adabasRules(func(vals map[string]string) Case { return Case{Params: params(vals)} })

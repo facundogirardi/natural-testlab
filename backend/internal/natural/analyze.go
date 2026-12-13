@@ -786,13 +786,16 @@ func parseCondition(toks []string, d *DataDef) ([]Comparison, string) {
 			}
 			c := Comparison{Field: field, Op: o}
 			if toks[k] == "MASK" && k+2 < len(toks) {
-				c.Op, c.Value = "MASK", toks[k+2]
+				c.Op = "MASK"
 				if neg || o == "!=" {
 					c.Op = "NOT MASK"
 				}
+				k += 2 // MASK (
+				start := k
 				for k < len(toks) && toks[k] != ")" {
 					k++
 				}
+				c.Value = strings.Join(toks[start:k], "") // (DD/MM/YYYY) viene partido en tokens
 			} else if isFieldToken(toks[k], d) {
 				c.ValueField = toks[k]
 			} else {
