@@ -351,3 +351,32 @@ func TestBibliotecaYSistema(t *testing.T) {
 		t.Fatalf("clave inválida: %d", w.Code)
 	}
 }
+
+func TestCorrerVarios(t *testing.T) {
+	h := newServer(t, "")
+	if w := upload(t, h, "CTAS0020.NSP", "CTAS020L.NSL"); w.Code != 200 {
+		t.Fatalf("upload: %d %s", w.Code, w.Body)
+	}
+	if w := upload(t, h, "CLIM0100.NSP"); w.Code != 200 {
+		t.Fatalf("upload: %d %s", w.Code, w.Body)
+	}
+	var res struct {
+		Programs []engine.BatchResult `json:"programas"`
+		Code     int                  `json:"codigo"`
+		ByStatus map[string]int       `json:"por_estado"`
+	}
+	w := do(t, h, "POST", "/api/corridas", map[string]any{"todos": true, "paralelo": 2}, nil)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &res) != nil || len(res.Programs) != 2 || res.Code != 3 || res.ByStatus["nuevo"] != 2 {
+		t.Fatalf("todos: %d %s", w.Code, w.Body)
+	}
+	w = do(t, h, "POST", "/api/corridas", map[string]any{"programas": []string{"CLIM0100", "NOEXISTE"}}, nil)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &res) != nil || res.Code != 2 || res.Programs[1].Error == "" {
+		t.Fatalf("con uno que no existe: %d %s", w.Code, w.Body)
+	}
+	if w := do(t, h, "POST", "/api/corridas", map[string]any{"programas": []string{}}, nil); w.Code != 400 {
+		t.Fatalf("sin programas: %d", w.Code)
+	}
+	if w := do(t, h, "POST", "/api/corridas", map[string]any{"programas": []string{"CLIM0100"}, "adabas": "x"}, nil); w.Code != 400 {
+		t.Fatalf("adabas inválido: %d", w.Code)
+	}
+}

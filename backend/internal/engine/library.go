@@ -48,6 +48,7 @@ type LibraryResult struct {
 // programa (.NSP, .NSN) se importa por separado (análisis y casos). Los JCL se indexan para saber
 // en qué job corre cada programa.
 func (e *Engine) ImportLibrary(files map[string][]byte) (*LibraryResult, error) {
+	defer e.Store.Lock(" biblioteca")() // dos cargas de biblioteca a la vez no se pisan el índice de JCL
 	res := &LibraryResult{Errors: map[string]string{}}
 	seen := map[string]bool{}
 	var progs []string
@@ -547,7 +548,7 @@ func (e *Engine) DismissFinding(prog, key, by, reason string) (*Program, error) 
 }
 
 func (e *Engine) dismiss(prog, key, by, reason string) error {
-	defer e.Store.Lock()()
+	defer e.Store.Lock(prog)()
 	if !e.Store.Exists(prog) {
 		return os.ErrNotExist
 	}

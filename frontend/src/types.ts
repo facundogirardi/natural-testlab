@@ -219,6 +219,8 @@ export interface ProgramSummary {
   hallazgos?: Partial<Record<Severity, number>>;
 }
 
+export interface BatchResult { programa: string; corrida?: string; resumen: Summary; adabas?: string; error?: string; duracion_ms: number }
+export interface BatchRun { programas: BatchResult[]; casos: Summary; por_estado: Record<string, number>; codigo: number }
 export interface JobStep { job: string; archivo: string; paso: string; pgm: string; biblioteca: string; programas: string[]; dds?: Record<string, string>; comentario?: string }
 export interface Caller { programa: string; tipo: string; lineas?: number[] }
 export interface Usage { llamado_por: Caller[] | null; jobs: JobStep[] | null }

@@ -5,6 +5,7 @@
 //	ntl biblioteca CARPETA                     carga una biblioteca entera (programas, areas, DDMs, JCL)
 //	ntl funcional PROGRAMA [-o archivo]        documento funcional en Markdown, Word o HTML
 //	ntl probar PROGRAMA [-casos ...] [-adabas simulado|real]  ejecuta y compara con la línea base
+//	ntl probar PROG1 PROG2 ... | -todos [-paralelo N]          varios programas a la vez
 //	ntl aprobar PROGRAMA CORRIDA -por NOMBRE   fija las salidas de la corrida como línea base
 //	ntl reporte PROGRAMA CORRIDA [-o archivo]  genera el reporte Markdown (o el .zip con entradas y salidas)
 //	ntl preparar PROGRAMA -o CARPETA          arma entradas EBCDIC y JCL para el host, sin enviar nada
@@ -26,7 +27,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -50,6 +53,8 @@ Uso:
                                               mapas, DDMs y JCL) y arma el índice del sistema
   ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]
                                               ejecuta los casos y compara con la línea base
+  ntl probar PROG1 PROG2 ... | -todos | -lista archivo [-paralelo N] [-o resumen.md|.json]
+                                              varios programas a la vez, con un resumen por programa
   ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-casos C01,C02]
                                               fija las salidas de la corrida como línea base
   ntl reporte PROGRAMA CORRIDA [-o archivo.md|archivo.zip]
@@ -65,7 +70,8 @@ Uso:
   ntl servir                                  interfaz web (http://127.0.0.1:8080)
 
 Raíz de trabajo: NTL_RAIZ (por defecto ./pruebas). La configuración está en <raíz>/ntl.json.
-Códigos de salida de "probar": 0 todo pasó · 1 falló algún caso · 3 hay casos nuevos sin línea base.
+Códigos de salida de "probar": 0 todo pasó · 1 falló algún caso · 3 hay casos nuevos sin línea base
+· 2 (con varios programas) alguno no se pudo ejecutar.
 `
 
 func main() {
@@ -322,10 +328,45 @@ func probar(e *engine.Engine, args []string) (int, error) {
 	casos := fs.String("casos", "", "casos a ejecutar")
 	adabas := fs.String("adabas", "", "simulado | real: si los STORE/UPDATE/DELETE graban en Adabas (por defecto, adabas.modo de ntl.json)")
 	confirmar := fs.Bool("confirmar", false, "confirma ejecutar en el mainframe (revisá antes el plan con ntl preparar)")
-	pos, err := parse(fs, args, "confirmar")
-	if err != nil || len(pos) != 1 {
-		return 2, errors.New("uso: ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]")
+	todos := fs.Bool("todos", false, "ejecuta todos los programas cargados")
+	lista := fs.String("lista", "", "archivo con los programas a ejecutar (uno por línea; # comenta)")
+	paralelo := fs.Int("paralelo", 0, "cuántos programas a la vez (por defecto 4; 2 en el mainframe)")
+	out := fs.String("o", "", "con varios programas: escribe el resumen en Markdown (.md) o JSON (.json)")
+	pos, err := parse(fs, args, "confirmar", "todos")
+	usage := "uso: ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]\n" +
+		"     ntl probar PROG1 PROG2 ... | -todos | -lista archivo  [-paralelo N] [-o resumen.md] [-adabas ...] [-confirmar]"
+	if err != nil {
+		return 2, errors.New(usage)
 	}
+	progs := pos
+	if *lista != "" {
+		b, err := os.ReadFile(*lista)
+		if err != nil {
+			return 2, err
+		}
+		for _, l := range strings.Split(string(b), "\n") {
+			if l = strings.TrimSpace(strings.SplitN(l, "#", 2)[0]); l != "" {
+				progs = append(progs, strings.Fields(l)...)
+			}
+		}
+	}
+	if *todos {
+		all, err := e.ProgramNames()
+		if err != nil {
+			return 2, err
+		}
+		progs = append(progs, all...)
+	}
+	if len(progs) == 0 {
+		return 2, errors.New(usage)
+	}
+	if len(progs) > 1 || *todos || *lista != "" {
+		if *casos != "" {
+			return 2, errors.New("-casos es para un solo programa")
+		}
+		return probarVarios(e, progs, engine.RunOptions{Adabas: *adabas, HostConfirmed: *confirmar}, *paralelo, *out)
+	}
+	pos = progs
 	var ids []string
 	if *casos != "" {
 		ids = strings.Split(*casos, ",")
@@ -707,4 +748,79 @@ func precondiciones(e *engine.Engine, args []string) (int, error) {
 		fmt.Printf("%s %s: hay %s · casos %s\n", mark, r.Check, n, strings.Join(r.Cases, ", "))
 	}
 	return code, nil
+}
+
+// probarVarios ejecuta varios programas en paralelo y muestra un resumen por programa.
+func probarVarios(e *engine.Engine, progs []string, opt engine.RunOptions, parallel int, out string) (int, error) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if parallel <= 0 {
+		parallel = e.DefaultParallel()
+	}
+	start := time.Now()
+	fmt.Printf("Ejecutando %d programas, hasta %d a la vez (%s). Ctrl+C corta los que faltan.\n\n", len(progs), min(parallel, len(progs)), e.Runner.Name())
+	icon := map[string]string{"paso": "✔ PASO ", "fallo": "✖ FALLO", "nuevo": "● NUEVO", "error": "✖ ERROR"}
+	n := 0
+	rs, err := e.RunMany(ctx, progs, opt, parallel, func(r engine.BatchResult) {
+		n++
+		s := r.Summary
+		detail := fmt.Sprintf("%d casos: %d pasaron, %d fallaron, %d error, %d nuevos  (%.1fs)", s.Total, s.Passed, s.Failed, s.Errors, s.New, float64(r.Millis)/1000)
+		if r.Error != "" {
+			detail = r.Error
+		}
+		fmt.Printf("[%*d/%d] %s  %-8s %s\n", len(strconv.Itoa(len(progs))), n, len(progs), icon[r.Status()], r.Program, detail)
+	})
+	if err != nil {
+		return 2, err
+	}
+	tot, by := engine.BatchTotals(rs)
+	fmt.Printf("\n%d programas en %s: %d pasaron · %d fallaron · %d con casos nuevos · %d no se ejecutaron\n",
+		len(rs), time.Since(start).Round(time.Second), by["paso"], by["fallo"], by["nuevo"], by["error"])
+	fmt.Printf("Casos: %d · pasaron %d · fallaron %d · error %d · nuevos %d · omitidos %d\n", tot.Total, tot.Passed, tot.Failed, tot.Errors, tot.New, tot.Skipped)
+	sorted := slices.Clone(rs)
+	engine.SortByStatus(sorted)
+	var look []string
+	for _, r := range sorted {
+		if r.Status() == "fallo" || r.Status() == "error" {
+			look = append(look, r.Program)
+		}
+	}
+	if len(look) > 0 {
+		fmt.Printf("Para mirar: %s\n", strings.Join(look, ", "))
+	}
+	if by["nuevo"] > 0 {
+		fmt.Println("Los programas con casos nuevos necesitan línea base: revisá las salidas y usá  ntl aprobar PROGRAMA CORRIDA -por \"Nombre\"")
+	}
+	if out != "" {
+		if err := writeBatchSummary(out, sorted, tot, time.Since(start)); err != nil {
+			return 2, err
+		}
+		fmt.Println("Resumen:", out)
+	}
+	return engine.WorstStatus(rs), nil
+}
+
+func writeBatchSummary(path string, rs []engine.BatchResult, tot engine.Summary, took time.Duration) error {
+	if strings.EqualFold(filepath.Ext(path), ".json") {
+		b, err := json.MarshalIndent(map[string]any{"programas": rs, "casos": tot, "duracion_s": int(took.Seconds())}, "", "  ")
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(path, b, 0o644)
+	}
+	var b strings.Builder
+	label := map[string]string{"paso": "✔ pasó", "fallo": "✖ falló", "nuevo": "● casos nuevos", "error": "✖ no se ejecutó"}
+	fmt.Fprintf(&b, "# Corrida de %d programas\n\n%s · %s\n\n", len(rs), time.Now().Format("2006-01-02 15:04"), took.Round(time.Second))
+	fmt.Fprintf(&b, "Casos: **%d** · pasaron %d · fallaron %d · error %d · nuevos %d · omitidos %d\n\n", tot.Total, tot.Passed, tot.Failed, tot.Errors, tot.New, tot.Skipped)
+	b.WriteString("| Programa | Resultado | Casos | Pasaron | Fallaron | Error | Nuevos | Corrida |\n|---|---|---:|---:|---:|---:|---:|---|\n")
+	for _, r := range rs {
+		s := r.Summary
+		run := r.RunID
+		if r.Error != "" {
+			run = r.Error
+		}
+		fmt.Fprintf(&b, "| `%s` | %s | %d | %d | %d | %d | %d | %s |\n", r.Program, label[r.Status()], s.Total, s.Passed, s.Failed, s.Errors, s.New, strings.ReplaceAll(run, "|", "/"))
+	}
+	b.WriteString("\nEl detalle de cada programa: `ntl reporte PROGRAMA CORRIDA`.\n")
+	return os.WriteFile(path, []byte(b.String()), 0o644)
 }

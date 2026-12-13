@@ -57,6 +57,7 @@ func (s *Server) Handler(staticDir string) http.Handler {
 	mux.HandleFunc("POST /api/programas/{p}/hallazgos/{clave}/descarte", s.dismiss)
 	mux.HandleFunc("DELETE /api/programas/{p}/hallazgos/{clave}/descarte", s.dismiss)
 	mux.HandleFunc("POST /api/biblioteca", s.importLibrary)
+	mux.HandleFunc("POST /api/corridas", s.runMany)
 	mux.HandleFunc("GET /api/sistema", s.system)
 	mux.HandleFunc("GET /api/sistema/buscar", s.search)
 	mux.HandleFunc("GET /api/programas/{p}/corridas/{r}/reporte.md", s.reportMD)

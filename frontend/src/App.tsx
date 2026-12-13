@@ -30,7 +30,7 @@ export default function App() {
   if (parts[0] === "p" && parts[1] && parts[2] === "corrida" && parts[3]) page = <RunPage prog={parts[1]} runId={parts[3]} config={config} />;
   else if (parts[0] === "p" && parts[1]) page = <ProgramPage prog={parts[1]} tab={parts[2] ?? ""} config={config} />;
   else if (parts[0] === "sistema") page = <SystemPage />;
-  else page = <Programs />;
+  else page = <Programs config={config} />;
   const section = parts[0] === "sistema" ? "sistema" : "programas";
 
   return (

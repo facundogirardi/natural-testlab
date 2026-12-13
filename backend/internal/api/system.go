@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"natural-testlab/internal/doc"
+	"natural-testlab/internal/engine"
 	"natural-testlab/internal/report"
 )
 
@@ -164,4 +165,40 @@ func (s *Server) dismiss(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, s.programDetail(p))
+}
+
+// ---------- varios programas a la vez ----------
+
+func (s *Server) runMany(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Programs []string `json:"programas"`
+		All      bool     `json:"todos"`
+		Parallel int      `json:"paralelo"`
+		Adabas   string   `json:"adabas"`
+		Host     bool     `json:"confirmar_host"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+		fail(w, http.StatusBadRequest, "JSON inválido")
+		return
+	}
+	if body.Adabas != "" && body.Adabas != "simulado" && body.Adabas != "real" {
+		fail(w, http.StatusBadRequest, "adabas tiene que ser simulado o real")
+		return
+	}
+	progs := body.Programs
+	if body.All {
+		all, err := s.Engine.ProgramNames()
+		if err != nil {
+			fail(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		progs = all
+	}
+	rs, err := s.Engine.RunMany(r.Context(), progs, engine.RunOptions{Adabas: body.Adabas, HostConfirmed: body.Host}, body.Parallel, nil)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	tot, by := engine.BatchTotals(rs)
+	reply(w, map[string]any{"programas": rs, "casos": tot, "por_estado": by, "codigo": engine.WorstStatus(rs)})
 }

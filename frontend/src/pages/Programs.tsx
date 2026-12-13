@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
-import type { LibraryResult, ProgramDetail, ProgramSummary } from "../types";
+import type { BatchResult, BatchRun, Config, LibraryResult, ProgramDetail, ProgramSummary } from "../types";
 import { DownloadMenu, Empty, Icon, Meter, RunMini, Search, Segmented, TYPE_ICON, TYPE_LABEL } from "../components/UI";
 
 const PAGE = 50;
@@ -9,7 +9,11 @@ const SOURCE_EXT = /\.(nsp|nsn|nsl|nsa|nsg|nsm|nsc|nsd|nss|nsh|jcl|job|cntl)$/i;
 
 type Filter = "todos" | "batch" | "online" | "subprograma";
 
-export default function Programs() {
+const BATCH_LABEL: Record<string, string> = { paso: "Pasó", fallo: "Falló", nuevo: "Casos nuevos", error: "No se ejecutó" };
+const batchStatus = (r: BatchResult) =>
+  r.error ? "error" : r.resumen.fallo + r.resumen.error > 0 ? "fallo" : r.resumen.nuevo > 0 ? "nuevo" : "paso";
+
+export default function Programs({ config }: { config: Config | null }) {
   const [list, setList] = useState<ProgramSummary[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -17,6 +21,9 @@ export default function Programs() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("todos");
   const [limit, setLimit] = useState(PAGE);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [parallel, setParallel] = useState(0);
+  const [batch, setBatch] = useState<{ running: string[]; res?: BatchRun; started: number } | null>(null);
   const [lib, setLib] = useState<{ done: number; total: number; res: LibraryResult } | null>(null);
 
   const reload = () => api.get<ProgramSummary[]>("/api/programas").then(setList).catch((e: Error) => setError(e.message));
@@ -76,6 +83,28 @@ export default function Programs() {
   const count = (t: Filter) => (list ?? []).filter((p) => t === "todos" || p.tipo === t).length;
   const open = (p: string) => (location.hash = `#/p/${encodeURIComponent(p)}`);
   const errs = Object.entries(lib?.res.errores ?? {});
+  const pick = (p: string) => { const s = new Set(picked); if (s.has(p)) s.delete(p); else s.add(p); setPicked(s); };
+  const pageRows = shown.slice(0, limit);
+  const allPicked = pageRows.length > 0 && pageRows.every((p) => picked.has(p.programa));
+  const running = !!batch && !batch.res;
+
+  /** Corre todos los casos de varios programas a la vez (POST /api/corridas). */
+  async function runMany(progs: string[]) {
+    if (!progs.length || running) return;
+    const host = !!config?.en_host;
+    if (host && !confirm(`Se van a someter jobs en el MAINFRAME para ${progs.length} programa${progs.length > 1 ? "s" : ""} (todos sus casos, Adabas simulado). ¿Seguir?`)) return;
+    if (!host && progs.length > 50 && !confirm(`¿Ejecutar los casos de ${progs.length} programas? Puede tardar.`)) return;
+    setError("");
+    setBatch({ running: progs, started: Date.now() });
+    try {
+      const res = await api.post<BatchRun>("/api/corridas", { programas: progs, paralelo: parallel || undefined, confirmar_host: host });
+      setBatch({ running: progs, res, started: Date.now() });
+      reload();
+    } catch (e) {
+      setError((e as Error).message);
+      setBatch(null);
+    }
+  }
 
   return (
     <section>
@@ -86,7 +115,7 @@ export default function Programs() {
         </div>
       </div>
 
-      <div className="cols" style={{ gridTemplateColumns: "minmax(0, 2fr) minmax(280px, 1fr)" }}>
+      <div>
         <div className="card">
           <div className="card-head">
             <h2>Programas cargados</h2>
@@ -100,8 +129,22 @@ export default function Programs() {
                 { value: "online", label: "Online", count: count("online") },
                 { value: "subprograma", label: "Subprogramas", count: count("subprograma") },
               ]} />
+              <span className="grow" />
+              <label className="check" style={{ margin: 0 }} title="Cuántos programas se ejecutan a la vez">
+                A la vez
+                <select value={parallel} onChange={(e) => setParallel(Number(e.target.value))} disabled={running}>
+                  <option value={0}>automático ({config?.en_host ? 2 : 4})</option>
+                  {[1, 2, 4, 8, 16].map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </label>
+              {picked.size > 0 && <button onClick={() => runMany([...picked])} disabled={running}><Icon name="play" size={14} /> Ejecutar {picked.size} seleccionado{picked.size > 1 ? "s" : ""}</button>}
+              <button className="primary" onClick={() => runMany(shown.map((p) => p.programa))} disabled={running || shown.length === 0}
+                title="Ejecuta todos los casos de los programas que se ven con el filtro actual">
+                <Icon name="play" size={14} /> {running ? "Ejecutando…" : `Ejecutar ${shown.length === list.length ? "todos" : "los filtrados"} (${shown.length})`}
+              </button>
             </div>
           )}
+          {batch && <BatchPanel b={batch} onClose={() => setBatch(null)} />}
           {!list && !error && <p className="muted">Cargando…</p>}
           {list && list.length === 0 && (
             <Empty icon="flask" title="Todavía no hay programas">
@@ -114,6 +157,10 @@ export default function Programs() {
               <table>
                 <thead>
                   <tr>
+                    <th style={{ width: 32 }}>
+                      <input type="checkbox" checked={allPicked} aria-label="Seleccionar los programas de esta página"
+                        onChange={() => { const s = new Set(picked); pageRows.forEach((p) => (allPicked ? s.delete(p.programa) : s.add(p.programa))); setPicked(s); }} />
+                    </th>
                     <th>Programa</th>
                     <th className="num">Casos</th>
                     <th title="Medida: reglas que el programa ejecutó de verdad en la última corrida que midió. Estimada: reglas con caso listo según el fuente.">Cobertura</th>
@@ -122,10 +169,13 @@ export default function Programs() {
                   </tr>
                 </thead>
                 <tbody>
-                  {shown.slice(0, limit).map((p) => {
+                  {pageRows.map((p) => {
                     const r = p.ultima_corrida;
                     return (
                       <tr key={p.programa} className="clickable" onClick={() => open(p.programa)}>
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <input type="checkbox" checked={picked.has(p.programa)} onChange={() => pick(p.programa)} aria-label={`Seleccionar ${p.programa}`} />
+                        </td>
                         <td>
                           <div className="prog-name">
                             <span className={`prog-icon ${p.tipo}`}><Icon name={TYPE_ICON[p.tipo] ?? "file"} size={17} /></span>
@@ -188,7 +238,7 @@ export default function Programs() {
           )}
         </div>
 
-        <div>
+        <div className="cols" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", alignItems: "start" }}>
           <div className="card">
             <h2>Cargar un programa</h2>
             <label
@@ -215,7 +265,7 @@ export default function Programs() {
               Elegí la carpeta con todos los fuentes de la aplicación (programas, subprogramas, data areas, mapas, DDMs <code>.NSD</code> y JCL).
               Así el análisis encuentra las areas y los DDMs, y podés ver el <a href="#/sistema">sistema</a>: quién llama a quién, qué programas tocan cada archivo y en qué job corre cada uno.
             </p>
-            <label className="button" style={{ marginTop: "0.25rem" }}>
+            <label className="button" style={{ marginTop: "0.25rem", flexDirection: "row", width: "fit-content" }}>
               <Icon name="upload" size={14} /> {lib && lib.done < lib.total ? "Cargando…" : "Elegir carpeta"}
               <input type="file" multiple hidden disabled={!!lib && lib.done < lib.total}
                 ref={(el) => { if (el) { el.setAttribute("webkitdirectory", ""); el.setAttribute("directory", ""); } }}
@@ -256,5 +306,63 @@ export default function Programs() {
         </div>
       </div>
     </section>
+  );
+}
+
+/** Resultado de una corrida de varios programas: primero lo que hay que mirar. */
+function BatchPanel({ b, onClose }: { b: { running: string[]; res?: BatchRun; started: number }; onClose: () => void }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (b.res) return;
+    const t = setInterval(() => tick((x) => x + 1), 1000);
+    return () => clearInterval(t);
+  }, [b.res]);
+  if (!b.res) {
+    const secs = Math.round((Date.now() - b.started) / 1000);
+    return (
+      <div className="batch-panel">
+        <b>Ejecutando {b.running.length} programa{b.running.length > 1 ? "s" : ""}…</b> <span className="muted small">{secs}s · cada uno con todos sus casos; los resultados aparecen al terminar</span>
+        <div className="progress indeterminate" style={{ marginTop: "0.6rem" }}><span /></div>
+      </div>
+    );
+  }
+  const rank: Record<string, number> = { error: 0, fallo: 1, nuevo: 2, paso: 3 };
+  const rows = [...b.res.programas].sort((x, y) => rank[batchStatus(x)] - rank[batchStatus(y)]);
+  const by = b.res.por_estado;
+  const c = b.res.casos;
+  return (
+    <div className="batch-panel">
+      <div className="toolbar" style={{ margin: 0 }}>
+        <b>{rows.length} programas ejecutados</b>
+        <span className="small">
+          {by.paso ? <span className="ok-text">✔ {by.paso} pasaron</span> : null}
+          {by.fallo ? <span className="error-text"> · ✖ {by.fallo} fallaron</span> : null}
+          {by.nuevo ? <span className="new-text"> · ● {by.nuevo} con casos nuevos</span> : null}
+          {by.error ? <span className="error-text"> · {by.error} no se ejecutaron</span> : null}
+        </span>
+        <span className="small muted">· casos: {c.total} ({c.paso} pasaron, {c.fallo + c.error} fallaron, {c.nuevo} nuevos)</span>
+        <span className="grow" />
+        <button className="link" onClick={onClose}>Cerrar</button>
+      </div>
+      <div className="table-wrap" style={{ maxHeight: 360, overflow: "auto", marginTop: "0.6rem" }}>
+        <table>
+          <thead><tr><th>Programa</th><th>Resultado</th><th>Casos</th><th></th></tr></thead>
+          <tbody>
+            {rows.map((r) => {
+              const st = batchStatus(r);
+              return (
+                <tr key={r.programa}>
+                  <td className="mono strong">{r.programa}</td>
+                  <td><span className={`tag batch-${st}`}>{BATCH_LABEL[st]}</span>{r.error && <div className="xsmall muted">{r.error}</div>}</td>
+                  <td>{r.error ? <span className="faint">—</span> : <RunMini s={r.resumen} />}</td>
+                  <td className="nowrap">{r.corrida && <a href={`#/p/${encodeURIComponent(r.programa)}/corrida/${r.corrida}`}>ver corrida</a>}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {by.nuevo ? <p className="hint">Los casos nuevos no tienen línea base: abrí la corrida, revisá las salidas y fijalas como línea base.</p> : null}
+    </div>
   );
 }

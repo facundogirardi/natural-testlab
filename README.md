@@ -11,6 +11,9 @@ Le das el fuente de un programa y el testlab:
 5. **Los ejecuta** en el mainframe (Zowe CLI por RSE o z/OSMF, siempre con confirmación) o con un comando local. Por defecto **no graba en Adabas**: los `STORE`/`UPDATE`/`DELETE` se simulan y queda registrado lo que se habría grabado. Las precondiciones de Adabas se pueden verificar antes con un programa de solo lectura.
 6. Arma un **reporte en Markdown** con la cobertura, qué se probó, las entradas, las salidas y las verificaciones, y un **paquete .zip** con los archivos que leyó y grabó el programa en cada caso (originales y en CSV). La conformidad del usuario se gestiona por mail con esos dos archivos.
 7. Las salidas correctas se fijan como **línea base**. Después de un cambio se reimporta el fuente (el testlab muestra el **impacto**: reglas, campos y casos que cambiaron), se corren los mismos casos y cada salida se compara campo por campo.
+8. Arma la **documentación**: el análisis técnico y un **documento funcional** para el área usuaria (objetivo, reglas de negocio, casos de uso, escenarios de aceptación y plantilla para pedir un cambio), en **Word, PDF o Markdown**.
+9. Con la **aplicación entera** cargada (programas, data areas, mapas, DDMs y JCL) muestra el **sistema**: quién llama a quién, qué programas leen y graban cada archivo Adabas, en qué job corre cada programa, y responde «¿a quién afecta si cambio esto?».
+10. Corre **muchos programas a la vez** (`ntl probar -todos -paralelo 8`, o desde la web) con un resumen por programa, para una regresión completa antes de un pase.
 
 ```
 fuente .NSP + data areas ──▶ análisis ──▶ casos + archivos de entrada
@@ -44,11 +47,13 @@ fuente .NSP + data areas ──▶ análisis ──▶ casos + archivos de entra
 - [Adabas: simulado o real](#adabas-simulado-o-real)
 - [Precondiciones de Adabas](#precondiciones-de-adabas)
 - [Reporte y evidencia](#reporte-y-evidencia)
+- [Varios programas a la vez](#varios-programas-a-la-vez)
 - [Ejecutar en el mainframe](#ejecutar-en-el-mainframe)
 - [Calibrar el analizador con tus fuentes](#calibrar-el-analizador-con-tus-fuentes)
 - [Línea de comandos](#línea-de-comandos)
 - [Configuración (`ntl.json`)](#configuración-ntljson)
 - [Usarlo en un pipeline o en el control de pases](#usarlo-en-un-pipeline-o-en-el-control-de-pases)
+- [API](#api)
 - [Seguridad](#seguridad) · [Docker](#docker) · [Limitaciones](#limitaciones) · [Desarrollo](#desarrollo)
 
 ## Instalación
@@ -185,6 +190,20 @@ STATIC_DIR=../frontend/dist go run ./cmd/ntl servir      # http://127.0.0.1:8080
 ```
 
 En la web se importan fuentes, se ven el análisis (con los campos de entrada y qué valida el programa de cada uno, y las precondiciones de Adabas), la cobertura, el impacto del último cambio de fuente y los casos; se editan casos, se ejecuta (todos o los seleccionados, eligiendo Adabas simulado o real), se revisa cada salida contra la línea base y se fija la línea base. Desde una corrida se descarga el reporte `.md` y el paquete `.zip` con las entradas y salidas.
+
+Lo que hay en la web, de un vistazo:
+
+| Pantalla | Qué tiene |
+|---|---|
+| **Programas** (`#/`) | La lista (buscador, filtro por tipo, paginada para miles), cargar un programa, **cargar una biblioteca entera** (carpeta), **ejecutar varios programas a la vez** (seleccionados, filtrados o todos) y bajar el análisis o el documento funcional de cada uno. |
+| **Programa** → Resumen | Qué hace (en castellano), relaciones, **quién lo usa y en qué job corre**, y los campos del DDM de cada archivo. |
+| **Programa** → Revisión del código | Hallazgos por severidad y categoría, con sugerencia; **«No es un problema»** para descartar y **Restaurar**. |
+| **Programa** → Reglas y validaciones | Cada regla con lo que provoca, los campos de entrada y qué se valida de cada uno, y las precondiciones de Adabas. |
+| **Programa** → Casos | Filtros, **agrupados por regla**, editar y agregar casos, ejecutar todos o los seleccionados. |
+| **Programa** → Corridas / corrida | Resultado por caso, salidas contra la línea base campo por campo, fijar la línea base, reporte `.md` y `.zip`. |
+| **Sistema** (`#/sistema`) | Archivos Adabas con quién lee y quién graba, objetos más usados, llamados sin cargar y **análisis de impacto**. |
+
+Los menús **Análisis** y **Documento funcional** bajan cada documento en **Word**, **PDF** (página lista para imprimir) o **Markdown**.
 
 ## Ejemplo online con Adabas
 
@@ -503,6 +522,36 @@ reporte-evidencia/
     log.txt                      log de la ejecución
 ```
 
+## Varios programas a la vez
+
+Para una regresión completa (por ejemplo, antes de un pase o después de un cambio en un subprograma que usan muchos) se pueden correr los casos de varios programas juntos. Programas distintos corren **en paralelo**; los casos de un mismo programa, uno detrás de otro.
+
+```bash
+ntl probar CTAS0020 CLIM0100 CTAS0010              # los que nombrás
+ntl probar -todos                                  # todos los programas cargados
+ntl probar -lista programas-del-pase.txt           # uno por línea; lo que sigue a # es comentario
+ntl probar -todos -paralelo 8 -o resumen.md        # 8 a la vez y un resumen en Markdown (o .json)
+```
+
+```
+Ejecutando 3 programas, hasta 3 a la vez (comando local). Ctrl+C corta los que faltan.
+
+[1/3] ✖ FALLO  CTAS0010 3 casos: 0 pasaron, 0 fallaron, 3 error, 0 nuevos  (0.1s)
+[2/3] ● NUEVO  CLIM0100 18 casos: 0 pasaron, 0 fallaron, 0 error, 17 nuevos  (0.4s)
+[3/3] ✔ PASO   CTAS0020 18 casos: 18 pasaron, 0 fallaron, 0 error, 0 nuevos  (0.5s)
+
+3 programas en 1s: 1 pasaron · 1 fallaron · 1 con casos nuevos · 0 no se ejecutaron
+Para mirar: CTAS0010
+```
+
+- **`-paralelo N`**: cuántos programas a la vez. Por defecto 4 con el comando local y **2 en el mainframe**, porque ahí cada caso es un job y no conviene llenar la cola (máximo 32).
+- **`-adabas`** y **`-confirmar`** valen para todos los programas, igual que con uno solo. En el mainframe sin `-confirmar` no corre ninguno.
+- **`-o resumen.md`** deja una tabla con el resultado de cada programa y su corrida (`.json` para procesarlo); cada programa tiene además su corrida y su reporte de siempre (`ntl reporte PROGRAMA CORRIDA`).
+- **Ctrl+C** deja terminar los que están corriendo y marca el resto como cancelados.
+- **Código de salida**: **2** si algún programa no se pudo ejecutar (no existe, sin casos, cancelado), si no **1** si alguno falló, **3** si hay casos nuevos sin línea base y **0** si todo pasó.
+
+En la web, en **Programas**: marcá los programas y **Ejecutar seleccionados**, o **Ejecutar todos / los filtrados** (con el filtro y el buscador de la lista), eligiendo cuántos **a la vez**. Al terminar se ve una tabla con lo que hay que mirar primero y el link a cada corrida. Por la API: `POST /api/corridas` con `{"programas": ["CTAS0020", "CLIM0100"], "paralelo": 4}` o `{"todos": true}`.
+
 ## Ejecutar en el mainframe
 
 ### Revisar antes de mandar: `ntl preparar`
@@ -587,6 +636,8 @@ ntl importar FUENTE [DATA-AREAS...]                     carga el programa, gener
 ntl biblioteca CARPETA                                  carga la aplicación entera (programas, areas, mapas, DDMs, JCL)
 ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]
                                                         ejecuta y compara con la línea base
+ntl probar PROG1 PROG2 ... | -todos | -lista archivo [-paralelo N] [-o resumen.md|.json]
+                                                        varios programas a la vez, con un resumen por programa
 ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-casos ...]   fija las salidas de la corrida como línea base
 ntl reporte PROGRAMA CORRIDA [-o reporte.md | paquete.zip]
 ntl funcional PROGRAMA [-o funcional.md|.docx|.html]    documento funcional: reglas de negocio, casos de uso, plantilla de cambio
@@ -620,7 +671,7 @@ Variables de entorno de `ntl servir`: `NTL_RAIZ`, `HOST` (por defecto `127.0.0.1
 
 ## Usarlo en un pipeline o en el control de pases
 
-`ntl probar` termina con **0** si todo pasó, **1** si algún caso falló o dio error y **3** si hay casos nuevos sin línea base:
+`ntl probar` termina con **0** si todo pasó, **1** si algún caso falló o dio error, **3** si hay casos nuevos sin línea base y, con varios programas, **2** si alguno no se pudo ejecutar:
 
 ```bash
 ntl probar CTAS0020 -adabas simulado
@@ -629,6 +680,12 @@ case $? in
   3) echo "Hay casos nuevos: revisar y fijar la línea base antes del pase"; exit 1 ;;
   *) echo "REGRESIÓN: no promover"; exit 1 ;;
 esac
+```
+
+Para todos los programas de un pase a la vez, con el resumen como evidencia:
+
+```bash
+ntl probar -lista pase-1234.txt -paralelo 4 -o pase-1234-pruebas.md || exit 1
 ```
 
 ### Con control-pases
@@ -643,6 +700,35 @@ esac
 ```
 
 Un programa está OK si su última corrida es sobre el fuente vigente y no tiene casos fallidos, con error ni sin línea base. [control-pases](https://github.com/facundogirardi/control-pases) lo consulta con `TESTLAB_URL`: no deja **enviar** ni **aprobar** un pase si alguno de sus programas no está OK (salvo emergencias, que quedan registradas).
+
+## API
+
+La web usa esta API, que también sirve para integrarlo con otras herramientas. Responde JSON (salvo los documentos y el `.zip`) y los errores vienen como `{"error": "..."}`.
+
+| Método y ruta | Qué hace |
+|---|---|
+| `GET /api/config` | Entorno, formato, runner, si ejecuta en el mainframe |
+| `GET /api/programas` | Lista de programas con casos, cobertura, última corrida y hallazgos |
+| `POST /api/programas` | Carga un programa (multipart `archivos`: el fuente y sus data areas) |
+| `GET /api/programas/{p}` | Detalle: análisis, casos, corridas, línea base, cobertura, impacto |
+| `POST /api/programas/{p}/regenerar` | Vuelve a analizar y regenera los casos generados |
+| `POST /api/programas/{p}/casos` · `PUT`/`DELETE …/casos/{id}` | Agrega, edita o borra un caso |
+| `POST /api/programas/{p}/corridas` | Ejecuta los casos (`{"casos": [...], "adabas": "simulado", "confirmar_host": false}`) |
+| `GET /api/programas/{p}/plan` | Qué se va a crear y someter en el mainframe, sin ejecutar |
+| `GET`/`POST /api/programas/{p}/precondiciones` | Ver y verificar (solo lectura) los datos de Adabas que piden los casos |
+| `GET /api/programas/{p}/corridas/{r}` | Resultado de una corrida; `…/casos/{id}` entradas, salidas y línea base de un caso |
+| `POST /api/programas/{p}/corridas/{r}/aprobacion` | Fija (o rechaza) las salidas como línea base |
+| `GET /api/programas/{p}/corridas/{r}/reporte.md` · `paquete.zip` | Reporte y evidencia |
+| `GET /api/programas/{p}/analisis.{md,docx,html}` | Análisis del programa en Markdown, Word o HTML imprimible |
+| `GET /api/programas/{p}/funcional.{md,docx,html}` | Documento funcional |
+| `GET /api/programas/{p}/usos` | Quién lo llama y en qué jobs corre |
+| `POST`/`DELETE /api/programas/{p}/hallazgos/{clave}/descarte` | Marca un hallazgo como «no es un problema» (`{"por", "motivo"}`) o lo restaura |
+| `POST /api/corridas` | Varios programas a la vez (`{"programas": [...]}` o `{"todos": true}`, `"paralelo"`) |
+| `POST /api/biblioteca` | Carga una tanda de la biblioteca (multipart `archivos`, hasta 64 MB) |
+| `GET /api/sistema` | Resumen del sistema cargado |
+| `GET /api/sistema/buscar?q=` | Impacto: qué programas usan un objeto, archivo o campo |
+| `GET /api/estado?programas=A,B` | Si las pruebas de cada programa están OK (para el control de pases) |
+| `GET /healthz` | Para el balanceador o el contenedor |
 
 ## Qué queda guardado
 
@@ -693,12 +779,33 @@ La imagen trae la Zowe CLI y el simulador. Para el runner `zowe`, montá tu conf
 - Las validaciones contra valores que calcula el programa (vectores, fechas del sistema) quedan a completar.
 - La copia con Adabas simulado se genera con `COMPRESS` + `WRITE WORK FILE`: catalogala una vez en la librería de prueba de tu instalación para validarla antes de confiar en ella.
 - La copia instrumentada se controla con el analizador (mismas reglas, mismas referencias), no con el compilador de Natural: el primer catalogado en la librería de prueba es la validación final.
+- El JCL se lee tal cual: no se resuelven procedimientos (`PROC`), símbolos (`&HLQ`) ni `INCLUDE`; un programa que solo se ejecuta a través de un procedimiento no muestra su job.
+- El sistema y el impacto ven lo que está cargado: lo que se llama de forma dinámica (`CALLNAT #NOMBRE`) o vive en otra biblioteca no cargada aparece como «no cargado» o no aparece.
+- Los documentos en Word y PDF salen del mismo Markdown: formato simple (títulos, tablas, listas), pensado para editar, no para imprimir con la plantilla de la empresa.
 
 ## Desarrollo
 
 ```bash
-cd backend && go vet ./... && go test ./...
-cd frontend && npm run dev      # con el backend en :8080
+cd backend && gofmt -l . && go vet ./... && go test ./...
+cd frontend && npm run build    # tsc + vite; npm run dev con el backend en :8080
 ```
+
+Estructura del backend (Go; la única dependencia es `golang.org/x/text`, para las code pages EBCDIC):
+
+| Paquete | Qué hace |
+|---|---|
+| `cmd/ntl` | La línea de comandos y el servidor web |
+| `cmd/ntl-sim` | Simulador de los programas de ejemplo, para los tests y para probar sin host |
+| `internal/natural` | Analizador de fuentes Natural: DEFINE DATA, reglas, entradas y salidas, revisión del código, DDM, copia instrumentada |
+| `internal/casegen` | Generación de casos y cobertura estimada |
+| `internal/engine` | Importar, correr (uno o varios), comparar, línea base, impacto, biblioteca, sistema, descartes |
+| `internal/runner` | Ejecución: Zowe (RSE / z/OSMF) o comando local |
+| `internal/jcl` | Lectura de los JCL: job, paso, programa y datasets |
+| `internal/report` | Reporte de corrida, análisis y documento funcional en Markdown |
+| `internal/doc` | Markdown a Word (.docx) y a HTML imprimible |
+| `internal/api` | API HTTP |
+| `internal/codec`, `ebcdic`, `numeric`, `compare`, `store` | Formatos de registro, EBCDIC, empaquetados, comparación y almacenamiento en archivos |
+
+El front es React + TypeScript (Vite), en `frontend/src`: `pages/` (Programas, Programa, Corrida, Sistema, editor de casos) y `components/UI.tsx`.
 
 Licencia MIT.

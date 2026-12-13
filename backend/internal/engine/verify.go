@@ -80,7 +80,7 @@ func (e *Engine) VerifyPreconditions(ctx context.Context, prog string, ids []str
 	if err != nil {
 		return nil, err
 	}
-	defer e.Store.Lock()()
+	defer e.Store.Lock(prog)()
 	stamp := e.Now().Format("20060102-150405")
 	dir, err := e.Store.Path(prog, "verificaciones", stamp)
 	if err != nil {

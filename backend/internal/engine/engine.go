@@ -83,7 +83,6 @@ var areaExt = []string{".NSL", ".NSA", ".NSG", ".NSM", ".NSC"} // data areas, ma
 // Import guarda el fuente (y sus data areas), lo analiza y genera los casos.
 // Si el programa ya existía, conserva los casos manuales o editados.
 func (e *Engine) Import(files map[string][]byte) (*Program, error) {
-	defer e.Store.Lock()()
 	var main string
 	for name := range files { // preferir el programa o subprograma
 		ext := strings.ToUpper(filepath.Ext(name))
@@ -105,6 +104,7 @@ func (e *Engine) Import(files map[string][]byte) (*Program, error) {
 	if !store.ValidName(prog) {
 		return nil, fmt.Errorf("nombre de programa inválido: %s", prog)
 	}
+	defer e.Store.Lock(prog)()
 	for name, data := range files {
 		base := strings.ToUpper(filepath.Base(name))
 		if !store.ValidName(strings.TrimSuffix(base, filepath.Ext(base))) {
@@ -212,7 +212,7 @@ func mergeGenerated(manual, generated []casegen.Case) []casegen.Case {
 
 // Reanalyze vuelve a analizar el fuente guardado (p. ej. después de subir una data area).
 func (e *Engine) Reanalyze(prog string) (*Program, error) {
-	defer e.Store.Lock()()
+	defer e.Store.Lock(prog)()
 	var m programMeta
 	if err := e.Store.ReadJSON(prog, &m, "programa.json"); err != nil {
 		return nil, err
@@ -253,7 +253,7 @@ func (e *Engine) Load(prog string) (*Program, error) {
 
 // SaveCase crea o reemplaza un caso (queda como "editado" o "manual").
 func (e *Engine) SaveCase(prog string, c casegen.Case) (*casegen.Case, error) {
-	defer e.Store.Lock()()
+	defer e.Store.Lock(prog)()
 	var cases []casegen.Case
 	if err := e.Store.ReadJSON(prog, &cases, "casos.json"); err != nil {
 		return nil, err
@@ -296,7 +296,7 @@ func (e *Engine) SaveCase(prog string, c casegen.Case) (*casegen.Case, error) {
 
 // DeleteCase borra un caso.
 func (e *Engine) DeleteCase(prog, id string) error {
-	defer e.Store.Lock()()
+	defer e.Store.Lock(prog)()
 	var cases []casegen.Case
 	if err := e.Store.ReadJSON(prog, &cases, "casos.json"); err != nil {
 		return err
@@ -443,7 +443,7 @@ func (e *Engine) RunCasesWith(ctx context.Context, prog string, ids []string, op
 	if e.IsHost() && !opt.HostConfirmed {
 		return nil, errors.New("la corrida se ejecuta en el mainframe: revisá antes qué se va a crear y someter (ntl preparar, o Ver plan en la web) y confirmá (-confirmar en la línea de comandos)")
 	}
-	defer e.Store.Lock()()
+	defer e.Store.Lock(prog)()
 	p, err := e.Load(prog)
 	if err != nil {
 		return nil, err
@@ -1048,7 +1048,7 @@ func (e *Engine) decodeInputs(a *natural.Analysis, dir, mode, cp string) []compa
 // Approve registra la decisión del usuario. Si aprueba, las salidas de esos casos pasan a ser la
 // línea base (con quién y cuándo). Solo se pueden aprobar casos que se ejecutaron (no ERROR ni OMITIDO).
 func (e *Engine) Approve(prog, runID, decision, by, comment string, cases []string) (*Run, error) {
-	defer e.Store.Lock()()
+	defer e.Store.Lock(prog)()
 	by = strings.TrimSpace(by)
 	if by == "" {
 		return nil, errors.New("falta quién aprueba")

@@ -121,8 +121,8 @@ ul.plain li { margin: 0.2rem 0; }
 .stack { display: flex; flex-direction: column; gap: 0.25rem; }
 
 /* ---------- controles ---------- */
-button, a.button, summary.button { font: inherit; font-size: 0.88rem; font-weight: 600; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 0.5rem 0.9rem; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 0.45rem; transition: background 0.12s, border-color 0.12s; }
-button:hover, a.button:hover, summary.button:hover { background: var(--hover); text-decoration: none; }
+button, a.button, summary.button, label.button { font: inherit; font-size: 0.88rem; font-weight: 600; background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 0.5rem 0.9rem; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 0.45rem; transition: background 0.12s, border-color 0.12s; }
+button:hover, a.button:hover, summary.button:hover, label.button:hover { background: var(--hover); text-decoration: none; }
 button.primary, a.button.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
 button.primary:hover, a.button.primary:hover { background: var(--primary-hover); }
 button.danger { color: var(--critical); }
@@ -431,3 +431,12 @@ fieldset > button { margin-top: 0.5rem; }
 .rule-group[open] > summary { border-bottom: 1px solid var(--border); }
 .rule-group .rule-text { color: var(--muted); font-size: 0.86rem; flex: 1; min-width: 0; }
 .rule-group .table-wrap { margin: 0; }
+
+/* corrida de varios programas */
+.batch-panel { border: 1px solid var(--border); background: var(--surface-2); border-radius: var(--radius-sm); padding: 0.8rem 1rem; margin-bottom: 1rem; }
+.progress.indeterminate > span { width: 35%; animation: ntl-slide 1.2s ease-in-out infinite; }
+@keyframes ntl-slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+.tag.batch-paso { background: var(--good-bg); color: var(--good); border-color: transparent; }
+.tag.batch-fallo, .tag.batch-error { background: var(--critical-bg); color: var(--critical); border-color: transparent; }
+.tag.batch-nuevo { background: var(--new-bg); color: var(--new); border-color: transparent; }
+.new-text { color: var(--new); }
