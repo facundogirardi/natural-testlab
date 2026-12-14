@@ -1,0 +1,9 @@
+DB: 000 FILE: 045  - CLIENTES                         DEFAULT SEQUENCE:
+T L DB Name                              F Leng  S D Remark
+- - -- --------------------------------  - ----  - - ------------------------
+  1 AA NRO-CLIENTE                       N  8.0  N D NUMERO DE CLIENTE
+  1 AB NOMBRE                            A   40  N
+  1 AC TIPO-DOC                          A    4  N
+  1 AD NRO-DOC                           N 11.0  N
+  1 AE ESTADO                            A    1  N   A=ACTIVO B=BAJA
+  1 AF LIMITE-CRED                       P 11.2  N

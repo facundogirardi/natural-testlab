@@ -24,6 +24,7 @@ var hostOps = map[string]map[string][]string{
 		"spool":     {"zos-jobs", "list", "spool-files-by-jobid", "{jobid}", "--response-format-json"},
 		"ver_spool": {"zos-jobs", "view", "spool-file-by-id", "{jobid}", "{id}"},
 		"bajar":     {"zos-files", "download", "data-set", "{ds}", "--binary", "--file", "{file}"},
+		"listar":    {"zos-files", "list", "data-set", "{ds}"},
 	},
 	// Plugin RSE API (rse-api-for-zowe-cli), con el alias "rse".
 	"rse": {
@@ -34,6 +35,7 @@ var hostOps = map[string]map[string][]string{
 		"spool":     {"rse", "list", "spool-files-by-jobid", "{jobid}", "--rfj"},
 		"ver_spool": {"rse", "view", "spool-file-by-id", "{jobid}", "{id}"},
 		"bajar":     {"rse", "download", "data-set", "{ds}", "--binary", "--file", "{file}"},
+		"listar":    {"rse", "list", "data-set", "{ds}"},
 	},
 }
 

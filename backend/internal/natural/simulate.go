@@ -105,7 +105,7 @@ func newSourceFile(src string) (*sourceFile, error) {
 		}
 	}
 	for i, l := range sf.lines {
-		up := strings.ToUpper(strings.TrimSpace(stripComment(l)))
+		up := normDefine(strings.ToUpper(strings.TrimSpace(stripComment(l))))
 		switch {
 		case up == "END-DEFINE":
 			sf.endDefine = i

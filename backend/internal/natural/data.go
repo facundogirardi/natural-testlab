@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Field es un campo del DEFINE DATA. Los grupos no tienen formato y su largo es la suma de los hijos.
@@ -29,6 +31,8 @@ type Field struct {
 	Source   string   `json:"origen,omitempty"`      // data area de donde vino (LOCAL USING X)
 	Children []*Field `json:"hijos,omitempty"`
 	Redefine bool     `json:"redefine,omitempty"`
+	Init     bool     `json:"init,omitempty"`       // tiene INIT o CONST: arranca con un valor
+	Comment  string   `json:"comentario,omitempty"` // comentario de la línea (/* ...): suele decir qué es el campo
 }
 
 // IsGroup dice si el campo es un grupo (o una vista).
@@ -127,7 +131,7 @@ type AreaLoader func(name string) string
 
 var (
 	formatRe = regexp.MustCompile(`^\(\s*([ANPIBDTLFC])\s*(\d*)(?:[.,](\d+))?\s*(?:/\s*([^)]*))?\)$`)
-	fieldRe  = regexp.MustCompile(`^(\d{1,2})\s+([#\p{Lu}0-9@$&_\-]+)\s*(.*)$`)
+	fieldRe  = regexp.MustCompile(`^(\d{1,2})\s*([#\p{Lu}@$&_][#\p{Lu}0-9@$&_\-]*)\s*(.*)$`) // 01ÑDATE (D): sin blanco también vale
 	viewRe   = regexp.MustCompile(`^VIEW\s+(?:OF\s+)?([A-Z0-9\-_]+)`)
 	usingRe  = regexp.MustCompile(`^(LOCAL|PARAMETER|GLOBAL)\s+USING\s+([\p{Lu}0-9#@$\-_]+)`)
 )
@@ -143,8 +147,15 @@ func parseDefineData(lines []srcLine, load AreaLoader, d *DataDef, depth int) {
 	section := "LOCAL"
 	var stack []*Field
 	var lastView string
+	var last *Field
 	source := ""
+	var split []srcLine // "02 #A (P11) 02 #B (N4)": varias definiciones en una línea
 	for _, l := range lines {
+		for _, p := range splitLevels(l.Text) {
+			split = append(split, srcLine{N: l.N, Text: p, Comment: l.Comment})
+		}
+	}
+	for _, l := range split {
 		text := strings.TrimSpace(l.Text)
 		up := strings.ToUpper(text)
 		switch {
@@ -175,11 +186,17 @@ func parseDefineData(lines []srcLine, load AreaLoader, d *DataDef, depth int) {
 		}
 		m := fieldRe.FindStringSubmatch(up)
 		if m == nil {
-			continue // INIT en otra línea, comentarios sueltos, etc.
+			// INIT en otra línea, comentarios sueltos, etc.
+			if last != nil && initRe.MatchString(up) {
+				last.Init = true
+			}
+			continue
 		}
 		level, _ := strconv.Atoi(m[1])
-		f := &Field{Level: level, Name: m[2], Section: section, Source: source}
+		f := &Field{Level: level, Name: m[2], Section: section, Source: source, Comment: l.Comment}
 		rest := strings.TrimSpace(m[3])
+		f.Init = initRe.MatchString(rest)
+		last = f
 		switch {
 		case m[2] == "REDEFINE": // forma estándar: 1 REDEFINE #CAMPO
 			f.Redefine = true
@@ -413,6 +430,8 @@ func (d *DataDef) Aliases() map[string]Alias {
 	return out
 }
 
+var initRe = regexp.MustCompile(`(^|[\s)])(INIT|CONST)\b`)
+
 var fillerRe = regexp.MustCompile(`^(?:(\d+)X|\(X(\d+)\))$`)
 
 // padRedefines completa con un relleno las redefiniciones parciales de un campo A o N que tienen
@@ -452,4 +471,72 @@ func (d *DataDef) padRedefines() {
 		r.Children = append(r.Children, pad)
 		d.index(pad, d.topOf[r.Children[0]])
 	}
+}
+
+// splitLevels parte una línea del DEFINE DATA que tiene más de una definición: un número de nivel
+// (1 o 2 dígitos) seguido de un nombre, fuera de paréntesis, comillas e INIT <...>.
+func splitLevels(line string) []string {
+	t := strings.TrimSpace(line)
+	if t == "" || t[0] < '0' || t[0] > '9' {
+		return []string{line}
+	}
+	var out []string
+	start, depth, quote := 0, 0, byte(0)
+	for i := 1; i < len(t); i++ {
+		c := t[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+			continue
+		case c == '\'' || c == '"':
+			quote = c
+			continue
+		case c == '(' || c == '<':
+			depth++
+			continue
+		case (c == ')' || c == '>') && depth > 0:
+			depth--
+			continue
+		}
+		if depth > 0 || t[i-1] != ' ' || c < '0' || c > '9' {
+			continue
+		}
+		j := i
+		for j < len(t) && t[j] >= '0' && t[j] <= '9' {
+			j++
+		}
+		if j-i > 2 || j+1 >= len(t) || t[j] != ' ' {
+			continue
+		}
+		k := j
+		for k < len(t) && t[k] == ' ' {
+			k++
+		}
+		if k < len(t) && isNameStart(t[k:]) {
+			out = append(out, strings.TrimSpace(t[start:i]))
+			start = i
+		}
+	}
+	return append(out, strings.TrimSpace(t[start:]))
+}
+
+func isNameStart(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return r == '#' || r == '+' || r == '&' || unicode.IsLetter(r)
+}
+
+// All devuelve todos los campos (grupos, elementales y REDEFINE) en orden de definición.
+func (d *DataDef) All() []*Field {
+	var out []*Field
+	var walk func([]*Field)
+	walk = func(fs []*Field) {
+		for _, f := range fs {
+			out = append(out, f)
+			walk(f.Children)
+		}
+	}
+	walk(d.Roots)
+	return out
 }

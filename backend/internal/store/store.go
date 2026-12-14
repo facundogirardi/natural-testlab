@@ -25,8 +25,8 @@ import (
 
 // Store es la raíz de trabajo.
 type Store struct {
-	Root string
-	mu   sync.Mutex // serializa escrituras de un mismo proceso
+	Root  string
+	locks sync.Map // programa → *sync.Mutex: serializa las escrituras de cada programa
 }
 
 // Open abre (y crea) la carpeta de trabajo.
@@ -123,10 +123,13 @@ func WriteFile(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
-// Lock serializa operaciones que leen y escriben varios archivos (correr, aprobar).
-func (s *Store) Lock() func() {
-	s.mu.Lock()
-	return s.mu.Unlock
+// Lock serializa las operaciones de un programa que leen y escriben varios archivos (importar,
+// correr, aprobar...). Programas distintos no se esperan entre sí: se pueden correr en paralelo.
+func (s *Store) Lock(prog string) func() {
+	m, _ := s.locks.LoadOrStore(strings.ToUpper(prog), &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // Exists dice si el programa existe.

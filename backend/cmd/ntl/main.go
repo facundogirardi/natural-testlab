@@ -1,8 +1,11 @@
 // ntl es la línea de comandos de natural-testlab.
 //
-//	ntl analizar FUENTE [-I carpeta] [-json]   analiza un programa y muestra los casos que generaría
+//	ntl analizar FUENTE [-I carpeta] [-json] [-o analisis.md]  analiza un programa: qué hace, revisión del código y casos
 //	ntl importar FUENTE [DATA-AREAS...]        lo carga en la raíz de trabajo con sus casos
+//	ntl biblioteca CARPETA                     carga una biblioteca entera (programas, areas, DDMs, JCL)
+//	ntl funcional PROGRAMA [-o archivo]        documento funcional en Markdown, Word o HTML
 //	ntl probar PROGRAMA [-casos ...] [-adabas simulado|real]  ejecuta y compara con la línea base
+//	ntl probar PROG1 PROG2 ... | -todos [-paralelo N]          varios programas a la vez
 //	ntl aprobar PROGRAMA CORRIDA -por NOMBRE   fija las salidas de la corrida como línea base
 //	ntl reporte PROGRAMA CORRIDA [-o archivo]  genera el reporte Markdown (o el .zip con entradas y salidas)
 //	ntl preparar PROGRAMA -o CARPETA          arma entradas EBCDIC y JCL para el host, sin enviar nada
@@ -13,6 +16,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,27 +27,43 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"natural-testlab/internal/api"
 	"natural-testlab/internal/casegen"
+	"natural-testlab/internal/doc"
 	"natural-testlab/internal/engine"
 	"natural-testlab/internal/natural"
 	"natural-testlab/internal/report"
+	"natural-testlab/internal/runner"
 )
 
 const usage = `ntl - pruebas de programas Natural/Adabas
 
 Uso:
-  ntl analizar FUENTE [-I carpeta] [-json]    analiza y muestra los casos que generaría
+  ntl analizar FUENTE [-I carpeta] [-json] [-o analisis.md|.docx|.html]
+                                              analiza: qué hace, relaciones, revisión del código
+                                              (variables sin uso, validaciones cruzadas...) y casos
   ntl importar FUENTE [DATA-AREAS...]         carga el programa y genera sus casos
+  ntl biblioteca CARPETA                      carga todos los fuentes de la carpeta (programas, areas,
+                                              mapas, DDMs y JCL) y arma el índice del sistema
   ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]
                                               ejecuta los casos y compara con la línea base
+  ntl probar PROG1 PROG2 ... | -todos | -lista archivo [-paralelo N] [-o resumen.md|.json]
+                                              varios programas a la vez, con un resumen por programa
   ntl aprobar PROGRAMA CORRIDA -por NOMBRE [-casos C01,C02]
                                               fija las salidas de la corrida como línea base
   ntl reporte PROGRAMA CORRIDA [-o archivo.md|archivo.zip]
+  ntl funcional PROGRAMA [-o archivo.md|.docx|.html]
+                                              documento funcional: objetivo, reglas de negocio, casos de uso,
+                                              escenarios de aceptación y plantilla para pedir un cambio
+  ntl host verificar [-job]                   verifica la conexión con el mainframe (Zowe, perfil, STEPLIB)
+                                              sin correr nada; con -job somete un IEFBR14 de prueba
   ntl preparar PROGRAMA -o CARPETA [-casos C01,C02] [-hlq HLQ]
                                               arma entradas EBCDIC y JCL para el host, sin enviar nada
   ntl precondiciones PROGRAMA [-fuente archivo.NSP] [-casos C01,C02] [-confirmar]
@@ -53,7 +73,8 @@ Uso:
   ntl servir                                  interfaz web (http://127.0.0.1:8080)
 
 Raíz de trabajo: NTL_RAIZ (por defecto ./pruebas). La configuración está en <raíz>/ntl.json.
-Códigos de salida de "probar": 0 todo pasó · 1 falló algún caso · 3 hay casos nuevos sin línea base.
+Códigos de salida de "probar": 0 todo pasó · 1 falló algún caso · 3 hay casos nuevos sin línea base
+· 2 (con varios programas) alguno no se pudo ejecutar.
 `
 
 func main() {
@@ -84,6 +105,8 @@ func run(args []string) (int, error) {
 		return analizar(rest)
 	case "servir":
 		return servir()
+	case "host":
+		return host(rest)
 	}
 	e, err := engine.Open(root())
 	if err != nil {
@@ -98,6 +121,10 @@ func run(args []string) (int, error) {
 		return aprobar(e, rest)
 	case "reporte":
 		return reporte(e, rest)
+	case "funcional":
+		return funcional(e, rest)
+	case "biblioteca":
+		return biblioteca(e, rest)
 	case "preparar":
 		return preparar(e, rest)
 	case "precondiciones":
@@ -133,9 +160,10 @@ func analizar(args []string) (int, error) {
 	fs := flag.NewFlagSet("analizar", flag.ContinueOnError)
 	inc := fs.String("I", "", "carpeta de las data areas")
 	asJSON := fs.Bool("json", false, "salida JSON")
+	out := fs.String("o", "", "escribe el análisis completo en Markdown (qué hace, relaciones, revisión del código)")
 	pos, err := parse(fs, args, "json")
 	if err != nil || len(pos) != 1 {
-		return 2, fmt.Errorf("uso: ntl analizar FUENTE [-I carpeta] [-json]")
+		return 2, fmt.Errorf("uso: ntl analizar FUENTE [-I carpeta] [-json] [-o analisis.md]")
 	}
 	src, err := os.ReadFile(pos[0])
 	if err != nil {
@@ -146,7 +174,7 @@ func analizar(args []string) (int, error) {
 		dir = filepath.Dir(pos[0])
 	}
 	a := natural.Analyze(pos[0], string(src), func(area string) string {
-		for _, ext := range []string{".NSL", ".NSA", ".NSG", ".NSM", ".nsl", ".nsa", ".nsg", ".nsm"} {
+		for _, ext := range []string{".NSL", ".NSA", ".NSG", ".NSM", ".NSC", ".nsl", ".nsa", ".nsg", ".nsm", ".nsc"} {
 			if b, err := os.ReadFile(filepath.Join(dir, area+ext)); err == nil {
 				return string(b)
 			}
@@ -159,7 +187,21 @@ func analizar(args []string) (int, error) {
 		enc.SetIndent("", "  ")
 		return 0, enc.Encode(map[string]any{"analisis": a, "casos": cases})
 	}
+	if *out != "" {
+		var md bytes.Buffer
+		if err := report.AnalysisMarkdown(&md, a, time.Now()); err != nil {
+			return 2, err
+		}
+		if err := writeDoc(*out, md.String(), time.Now()); err != nil {
+			return 2, err
+		}
+		fmt.Println("Análisis:", *out)
+		return 0, nil
+	}
 	fmt.Printf("%s · %s (%s)\n", a.Program, a.Kind, a.KindReason)
+	if a.Review != nil {
+		fmt.Printf("\n%s\n\n", a.Review.Summary)
+	}
 	for _, wf := range a.WorkFilesIn {
 		fmt.Printf("  entrada  work file %d  LRECL %-4d %s\n", wf.Number, wf.Bytes, strings.Join(wf.Fields, ", "))
 	}
@@ -187,8 +229,33 @@ func analizar(args []string) (int, error) {
 		}
 		fmt.Printf("  %s %-12s %s%s\n", c.ID, c.Kind, c.Title, extra)
 	}
+	if r := a.Review; r != nil {
+		if len(r.Relations) > 0 {
+			fmt.Printf("\nRelaciones (%d):\n", len(r.Relations))
+			for _, rel := range r.Relations {
+				fmt.Printf("  %-24s %-14s %s\n", rel.Kind, rel.Name, rel.Detail)
+				if rel.Note != "" {
+					fmt.Printf("  %-24s %-14s ⚠ %s\n", "", "", rel.Note)
+				}
+			}
+		}
+		fmt.Printf("\nRevisión del código (%d hallazgos):\n", len(r.Findings))
+		for _, f := range r.Findings {
+			line := ""
+			if f.Line > 0 {
+				line = fmt.Sprintf("línea %d", f.Line)
+			}
+			fmt.Printf("  %-5s %-11s %-26s %s\n", f.Severity, line, f.Category, f.Message)
+		}
+		if len(r.Findings) == 0 {
+			fmt.Println("  ninguno")
+		}
+	}
 	for _, w := range a.Warnings {
 		fmt.Println("⚠", w)
+	}
+	if a.Review != nil {
+		fmt.Printf("\nEl análisis completo en Markdown: ntl analizar %s -o %s-analisis.md\n", pos[0], a.Program)
 	}
 	return 0, nil
 }
@@ -266,10 +333,45 @@ func probar(e *engine.Engine, args []string) (int, error) {
 	casos := fs.String("casos", "", "casos a ejecutar")
 	adabas := fs.String("adabas", "", "simulado | real: si los STORE/UPDATE/DELETE graban en Adabas (por defecto, adabas.modo de ntl.json)")
 	confirmar := fs.Bool("confirmar", false, "confirma ejecutar en el mainframe (revisá antes el plan con ntl preparar)")
-	pos, err := parse(fs, args, "confirmar")
-	if err != nil || len(pos) != 1 {
-		return 2, errors.New("uso: ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]")
+	todos := fs.Bool("todos", false, "ejecuta todos los programas cargados")
+	lista := fs.String("lista", "", "archivo con los programas a ejecutar (uno por línea; # comenta)")
+	paralelo := fs.Int("paralelo", 0, "cuántos programas a la vez (por defecto 4; 2 en el mainframe)")
+	out := fs.String("o", "", "con varios programas: escribe el resumen en Markdown (.md) o JSON (.json)")
+	pos, err := parse(fs, args, "confirmar", "todos")
+	usage := "uso: ntl probar PROGRAMA [-casos C01,C02] [-adabas simulado|real] [-confirmar]\n" +
+		"     ntl probar PROG1 PROG2 ... | -todos | -lista archivo  [-paralelo N] [-o resumen.md] [-adabas ...] [-confirmar]"
+	if err != nil {
+		return 2, errors.New(usage)
 	}
+	progs := pos
+	if *lista != "" {
+		b, err := os.ReadFile(*lista)
+		if err != nil {
+			return 2, err
+		}
+		for _, l := range strings.Split(string(b), "\n") {
+			if l = strings.TrimSpace(strings.SplitN(l, "#", 2)[0]); l != "" {
+				progs = append(progs, strings.Fields(l)...)
+			}
+		}
+	}
+	if *todos {
+		all, err := e.ProgramNames()
+		if err != nil {
+			return 2, err
+		}
+		progs = append(progs, all...)
+	}
+	if len(progs) == 0 {
+		return 2, errors.New(usage)
+	}
+	if len(progs) > 1 || *todos || *lista != "" {
+		if *casos != "" {
+			return 2, errors.New("-casos es para un solo programa")
+		}
+		return probarVarios(e, progs, engine.RunOptions{Adabas: *adabas, HostConfirmed: *confirmar}, *paralelo, *out)
+	}
+	pos = progs
 	var ids []string
 	if *casos != "" {
 		ids = strings.Split(*casos, ",")
@@ -390,6 +492,134 @@ func reporte(e *engine.Engine, args []string) (int, error) {
 	if *out != "" {
 		fmt.Println("Reporte:", *out)
 	}
+	return 0, nil
+}
+
+// funcional escribe el documento funcional de un programa ya importado: objetivo, entradas y
+// salidas, reglas de negocio, casos de uso, escenarios de aceptación y plantilla de pedido de cambio.
+func funcional(e *engine.Engine, args []string) (int, error) {
+	fs := flag.NewFlagSet("funcional", flag.ContinueOnError)
+	out := fs.String("o", "", "archivo de salida (.md, .docx o .html); por defecto, la pantalla")
+	pos, err := parse(fs, args)
+	if err != nil || len(pos) != 1 {
+		return 2, errors.New("uso: ntl funcional PROGRAMA [-o archivo.md|.docx|.html]")
+	}
+	p, err := e.Load(strings.ToUpper(pos[0]))
+	if err != nil {
+		return 2, err
+	}
+	u, _ := e.Usages(p.Name)
+	var md bytes.Buffer
+	if err := report.FunctionalMarkdown(&md, p, u, e.Now()); err != nil {
+		return 2, err
+	}
+	if *out == "" {
+		_, err := os.Stdout.Write(md.Bytes())
+		return 0, err
+	}
+	if err := writeDoc(*out, md.String(), e.Now()); err != nil {
+		return 2, err
+	}
+	fmt.Println("Documento funcional:", *out)
+	return 0, nil
+}
+
+// writeDoc escribe un documento Markdown en el formato que indica la extensión del archivo:
+// .docx (Word), .html (imprimible, para guardar como PDF) o Markdown para cualquier otra.
+func writeDoc(path, md string, now time.Time) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".docx":
+		err = doc.DOCX(f, md, now)
+	case ".html", ".htm":
+		err = doc.HTML(f, md)
+	default:
+		_, err = f.WriteString(md)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// biblioteca carga en la raíz de trabajo todos los fuentes de una carpeta (y sus subcarpetas):
+// programas, subprogramas, mapas, data areas, DDMs y JCL. Arma el índice del sistema para el
+// análisis de impacto y la búsqueda de "quién usa qué".
+func biblioteca(e *engine.Engine, args []string) (int, error) {
+	if len(args) != 1 {
+		return 2, errors.New("uso: ntl biblioteca CARPETA")
+	}
+	files := map[string][]byte{}
+	total := 0
+	res := engine.LibraryResult{Errors: map[string]string{}}
+	flush := func() error {
+		if len(files) == 0 {
+			return nil
+		}
+		r, err := e.ImportLibrary(files)
+		if err != nil {
+			return err
+		}
+		res.Programs = append(res.Programs, r.Programs...)
+		res.Objects += r.Objects
+		res.JCL += r.JCL
+		for k, v := range r.Errors {
+			res.Errors[k] = v
+		}
+		res.Duplicates = append(res.Duplicates, r.Duplicates...)
+		res.Ignored += r.Ignored
+		files = map[string][]byte{}
+		total = 0
+		return nil
+	}
+	// Primero los objetos de biblioteca (data areas, mapas, DDMs, JCL) y después los programas,
+	// para que al analizar cada programa ya estén disponibles sus areas y DDMs.
+	for _, programs := range []bool{false, true} {
+		err := filepath.WalkDir(args[0], func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			if engine.IsProgramFile(d.Name()) != programs {
+				return nil
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			files[path] = b
+			total += len(b)
+			if len(files) >= 200 || total >= 32<<20 {
+				fmt.Fprintf(os.Stderr, "  ...%d programas cargados\r", len(res.Programs))
+				return flush()
+			}
+			return nil
+		})
+		if err != nil {
+			return 2, err
+		}
+		if err := flush(); err != nil {
+			return 2, err
+		}
+	}
+	fmt.Fprint(os.Stderr, "\r                                        \r")
+	fmt.Printf("Programas: %d · objetos de biblioteca: %d · JCL: %d · repetidos: %d · ignorados: %d\n",
+		len(res.Programs), res.Objects, res.JCL, len(res.Duplicates), res.Ignored)
+	names := make([]string, 0, len(res.Errors))
+	for k := range res.Errors {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for i, k := range names {
+		if i == 20 {
+			fmt.Printf("  ... y %d errores más\n", len(names)-20)
+			break
+		}
+		fmt.Printf("  %s: %s\n", k, res.Errors[k])
+	}
+	fmt.Println("Mirá el sistema en la web: ntl servir → Sistema")
 	return 0, nil
 }
 
@@ -523,4 +753,129 @@ func precondiciones(e *engine.Engine, args []string) (int, error) {
 		fmt.Printf("%s %s: hay %s · casos %s\n", mark, r.Check, n, strings.Join(r.Cases, ", "))
 	}
 	return code, nil
+}
+
+// probarVarios ejecuta varios programas en paralelo y muestra un resumen por programa.
+func probarVarios(e *engine.Engine, progs []string, opt engine.RunOptions, parallel int, out string) (int, error) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if parallel <= 0 {
+		parallel = e.DefaultParallel()
+	}
+	start := time.Now()
+	fmt.Printf("Ejecutando %d programas, hasta %d a la vez (%s). Ctrl+C corta los que faltan.\n\n", len(progs), min(parallel, len(progs)), e.Runner.Name())
+	icon := map[string]string{"paso": "✔ PASO ", "fallo": "✖ FALLO", "nuevo": "● NUEVO", "error": "✖ ERROR"}
+	n := 0
+	rs, err := e.RunMany(ctx, progs, opt, parallel, func(r engine.BatchResult) {
+		n++
+		s := r.Summary
+		detail := fmt.Sprintf("%d casos: %d pasaron, %d fallaron, %d error, %d nuevos  (%.1fs)", s.Total, s.Passed, s.Failed, s.Errors, s.New, float64(r.Millis)/1000)
+		if r.Error != "" {
+			detail = r.Error
+		}
+		fmt.Printf("[%*d/%d] %s  %-8s %s\n", len(strconv.Itoa(len(progs))), n, len(progs), icon[r.Status()], r.Program, detail)
+	})
+	if err != nil {
+		return 2, err
+	}
+	tot, by := engine.BatchTotals(rs)
+	fmt.Printf("\n%d programas en %s: %d pasaron · %d fallaron · %d con casos nuevos · %d no se ejecutaron\n",
+		len(rs), time.Since(start).Round(time.Second), by["paso"], by["fallo"], by["nuevo"], by["error"])
+	fmt.Printf("Casos: %d · pasaron %d · fallaron %d · error %d · nuevos %d · omitidos %d\n", tot.Total, tot.Passed, tot.Failed, tot.Errors, tot.New, tot.Skipped)
+	sorted := slices.Clone(rs)
+	engine.SortByStatus(sorted)
+	var look []string
+	for _, r := range sorted {
+		if r.Status() == "fallo" || r.Status() == "error" {
+			look = append(look, r.Program)
+		}
+	}
+	if len(look) > 0 {
+		fmt.Printf("Para mirar: %s\n", strings.Join(look, ", "))
+	}
+	if by["nuevo"] > 0 {
+		fmt.Println("Los programas con casos nuevos necesitan línea base: revisá las salidas y usá  ntl aprobar PROGRAMA CORRIDA -por \"Nombre\"")
+	}
+	if out != "" {
+		if err := writeBatchSummary(out, sorted, tot, time.Since(start)); err != nil {
+			return 2, err
+		}
+		fmt.Println("Resumen:", out)
+	}
+	return engine.WorstStatus(rs), nil
+}
+
+func writeBatchSummary(path string, rs []engine.BatchResult, tot engine.Summary, took time.Duration) error {
+	if strings.EqualFold(filepath.Ext(path), ".json") {
+		b, err := json.MarshalIndent(map[string]any{"programas": rs, "casos": tot, "duracion_s": int(took.Seconds())}, "", "  ")
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(path, b, 0o644)
+	}
+	var b strings.Builder
+	label := map[string]string{"paso": "✔ pasó", "fallo": "✖ falló", "nuevo": "● casos nuevos", "error": "✖ no se ejecutó"}
+	fmt.Fprintf(&b, "# Corrida de %d programas\n\n%s · %s\n\n", len(rs), time.Now().Format("2006-01-02 15:04"), took.Round(time.Second))
+	fmt.Fprintf(&b, "Casos: **%d** · pasaron %d · fallaron %d · error %d · nuevos %d · omitidos %d\n\n", tot.Total, tot.Passed, tot.Failed, tot.Errors, tot.New, tot.Skipped)
+	b.WriteString("| Programa | Resultado | Casos | Pasaron | Fallaron | Error | Nuevos | Corrida |\n|---|---|---:|---:|---:|---:|---:|---|\n")
+	for _, r := range rs {
+		s := r.Summary
+		run := r.RunID
+		if r.Error != "" {
+			run = r.Error
+		}
+		fmt.Fprintf(&b, "| `%s` | %s | %d | %d | %d | %d | %d | %s |\n", r.Program, label[r.Status()], s.Total, s.Passed, s.Failed, s.Errors, s.New, strings.ReplaceAll(run, "|", "/"))
+	}
+	b.WriteString("\nEl detalle de cada programa: `ntl reporte PROGRAMA CORRIDA`.\n")
+	return os.WriteFile(path, []byte(b.String()), 0o644)
+}
+
+// host verifica la conexión con el mainframe sin correr ningún programa.
+func host(args []string) (int, error) {
+	fs := flag.NewFlagSet("host", flag.ContinueOnError)
+	job := fs.Bool("job", false, "además somete un job vacío (IEFBR14) para probar la tarjeta JOB")
+	pos, err := parse(fs, args, "job")
+	if err != nil || len(pos) != 1 || pos[0] != "verificar" {
+		return 2, errors.New("uso: ntl host verificar [-job]")
+	}
+	cfg, err := engine.LoadConfig(root())
+	if err != nil {
+		return 2, err
+	}
+	fmt.Printf("Verificando la conexión con el mainframe (configuración: %s)\n", filepath.Join(root(), "ntl.json"))
+	if cfg.Runner != "zowe" {
+		fmt.Printf("  (hoy runner es %q: las corridas no van al mainframe hasta poner \"runner\": \"zowe\")\n", cfg.Runner)
+	}
+	if *job {
+		fmt.Println("  con -job: se somete un job vacío (IEFBR14), que no ejecuta Natural ni toca datos")
+	}
+	fmt.Println()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	bad := 0
+	for _, c := range runner.CheckHost(ctx, cfg.Zowe, cfg.Online, nil, *job, os.TempDir()) {
+		mark := "✔"
+		switch {
+		case c.Skip:
+			mark = "–"
+		case !c.OK:
+			mark = "✖"
+			bad++
+		}
+		fmt.Printf("%s %s", mark, c.What)
+		if c.Detail != "" {
+			fmt.Printf(": %s", c.Detail)
+		}
+		fmt.Println()
+		if c.Hint != "" && (!c.OK || c.Skip) {
+			fmt.Printf("    → %s\n", c.Hint)
+		}
+	}
+	fmt.Println()
+	if bad > 0 {
+		fmt.Println("Hay puntos para corregir antes de correr en el mainframe.")
+		return 1, nil
+	}
+	fmt.Println("Listo. Siguiente paso: ntl preparar PROGRAMA -o CARPETA para revisar el JCL, y después ntl probar PROGRAMA -casos C01 -confirmar.")
+	return 0, nil
 }

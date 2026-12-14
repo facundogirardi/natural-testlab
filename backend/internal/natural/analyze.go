@@ -18,7 +18,7 @@ const (
 
 // AnalyzerVersion cambia cuando el análisis mejora de forma que los programas
 // ya importados deben reanalizarse (p. ej. formatos que antes no se entendían).
-const AnalyzerVersion = 7
+const AnalyzerVersion = 13 // 8: revisión del código (Review); 9: comentario de cada campo; 10: DDM y clave de hallazgos; 11: sin el encabezado de exportación en el comentario; 12: pantallas repetidas en el resumen; 13: áreas por aplicación, campos calificados, avisos agrupados
 
 // Analysis es el resultado del análisis de un programa.
 type Analysis struct {
@@ -40,6 +40,12 @@ type Analysis struct {
 	Subroutines  []string   `json:"subrutinas,omitempty"`
 	// Fields dice, por cada campo de entrada, si el programa lo valida (valores y formato) y cómo lo usa.
 	Fields []FieldCheck `json:"campos_entrada"`
+	// Review es la revisión del código: qué hace, relaciones y hallazgos (variables sin uso,
+	// validaciones cruzadas, incongruencias, código inalcanzable...).
+	Review *Review `json:"revision,omitempty"`
+	// DDMs: por cada archivo Adabas que usa (si se cargó su DDM), número de archivo y campos usados.
+	DDMs    map[string]*DDM `json:"ddms,omitempty"`
+	ddmFull map[string]*DDM // los DDM completos, mientras se analiza
 }
 
 // WorkFile es un READ/WRITE WORK FILE con los campos elementales del registro.
@@ -109,11 +115,19 @@ type Rule struct {
 }
 
 type srcLine struct {
-	N    int
-	Text string // sin comentarios; en mayúsculas fuera de los literales
+	N       int
+	Text    string // sin comentarios; en mayúsculas fuera de los literales
+	Comment string // comentario al final de la línea (/* ...), tal cual
 }
 
 var seqNumRe = regexp.MustCompile(`^\d{4}\s`)
+
+var defineRe = regexp.MustCompile(`^(\s*)DEFINE\s+DATA\b`)
+
+// normDefine deja "DEFINE DATA" con un solo blanco: en los fuentes aparece "DEFINE  DATA".
+func normDefine(up string) string {
+	return defineRe.ReplaceAllString(up, "${1}DEFINE DATA")
+}
 
 // splitLines quita comentarios y numeración, y pasa a mayúsculas fuera de los literales.
 func splitLines(src string) []srcLine {
@@ -127,7 +141,12 @@ func splitLines(src string) []srcLine {
 		if strings.HasPrefix(line, "*") || strings.HasPrefix(t, "/*") || strings.HasPrefix(t, "**") {
 			continue
 		}
-		out = append(out, srcLine{N: i + 1, Text: upperCode(stripComment(line))})
+		code := stripComment(line)
+		comment := ""
+		if len(code) < len(line) {
+			comment = strings.TrimSpace(strings.Trim(strings.TrimSpace(line[len(code)+2:]), "*/ "))
+		}
+		out = append(out, srcLine{N: i + 1, Text: normDefine(upperCode(code)), Comment: comment})
 	}
 	return out
 }
@@ -303,7 +322,8 @@ func statements(lines []srcLine) []stmt {
 			last.Text += " " + strings.TrimSpace(l.Text)
 			continue
 		}
-		if stmtKeywords[toks[0]] || len(out) == 0 || isAssignment(toks) {
+		anyValue := (toks[0] == "ANY" || toks[0] == "ALL") && len(toks) > 1 && strings.HasPrefix(toks[1], "VALUE") // DECIDE: ANY VALUE / ALL VALUE
+		if stmtKeywords[toks[0]] || len(out) == 0 || isAssignment(toks) || anyValue {
 			out = append(out, stmt{Line: l.N, Last: l.N, Label: label, Toks: toks, Text: strings.TrimSpace(l.Text)})
 			continue
 		}
@@ -326,6 +346,16 @@ func statements(lines []srcLine) []stmt {
 			}
 		case (k == "DO" || k == "ELSE") && len(s.Toks) > 1 && (stmtKeywords[s.Toks[1]] || isAssignment(s.Toks[1:])):
 			cut = 1
+		}
+		// "IF #A NE 0 PERFORM X END-IF" en una línea: el END-IF (o el ELSE) cierra el bloque,
+		// no es parte del PERFORM
+		if k := s.kw(0); cut <= 0 && k != "IF" && k != "WHEN" && k != "VALUE" && k != "NONE" {
+			for j := 1; j < len(s.Toks); j++ {
+				if t := s.Toks[j]; t == "ELSE" || strings.HasPrefix(t, "END-") && stmtKeywords[t] {
+					cut = j
+					break
+				}
+			}
 		}
 		if cut <= 0 {
 			res = append(res, s)
@@ -388,6 +418,7 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 	}
 	parseDefineData(dd, load, a.Data, 0)
 	a.Data.padRedefines()
+	a.loadDDMs()
 	for _, m := range a.Data.Missing {
 		a.Warnings = append(a.Warnings, fmt.Sprintf("No se cargó la data area %s: sus campos no se conocen. Subila junto al programa.", m))
 	}
@@ -546,6 +577,8 @@ func Analyze(name, src string, load AreaLoader) *Analysis {
 		a.WorkFilesIn = []WorkFile{}
 	}
 	ensureSlices(a)
+	a.Review = a.review(src, sts)
+	a.condenseDDMs()
 	return a
 }
 
@@ -931,7 +964,15 @@ func parseConditionExpr(toks []string, d *DataDef) ([]Comparison, string, []stri
 			}
 		} else {
 			if !strings.HasPrefix(t, "'") && !isNumber(t) {
+				start := i
 				i = skipSub(i) // campo desconocido con subíndice
+				// SUBSTR(#A,4,1) = '5' o *COUNTER = 0: la comparación no se evalúa, y lo que sigue en
+				// forma abreviada (OR = '6') no es del campo de la comparación anterior
+				if i+2 < len(toks) && isOperator(toks[i+1]) {
+					addComp(Comparison{Op: "?", Value: strings.Join(toks[start:i+3], " ")})
+					i += 2
+					lastField = ""
+				}
 			}
 			continue
 		}
@@ -1097,7 +1138,7 @@ func blockRange(sts []stmt, i int) (int, int) {
 			if first == "IF" && (k == "ELSE" || k == "END-IF" || k == "END-NOREC") {
 				return j, j
 			}
-			if (first == "WHEN" || first == "VALUE" || first == "NONE") && (k == "WHEN" || k == "VALUE" || k == "NONE" || k == "END-DECIDE") {
+			if (first == "WHEN" || first == "VALUE" || first == "NONE") && (k == "WHEN" || k == "VALUE" || k == "NONE" || k == "END-DECIDE" || k == "ANY" || k == "ALL") {
 				return j, j
 			}
 		}
