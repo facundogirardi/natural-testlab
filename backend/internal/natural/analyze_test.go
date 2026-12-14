@@ -374,3 +374,23 @@ func TestValueRango(t *testing.T) {
 		t.Errorf("VALUES 1:2: %+v", r)
 	}
 }
+
+func TestDefineDataConDobleEspacio(t *testing.T) {
+	a := Analyze("X.NSP", "DEFINE  DATA LOCAL\n1 #NRO (N5)\nEND-DEFINE\nINPUT #NRO\nWRITE #NRO\nEND\n", nil)
+	if f := a.Data.Lookup("#NRO"); f == nil || f.Format != "N" {
+		t.Fatalf("DEFINE  DATA con dos espacios: %+v", f)
+	}
+}
+
+func TestVariasDefinicionesEnUnaLinea(t *testing.T) {
+	src := "DEFINE DATA LOCAL\n01 #CUENTA (B10) 01 REDEFINE #CUENTA\n  02 #CTA  (P11)  02 #SUBCTA  (N4)\n1 #TXT (A10) INIT <'1 A'>\nEND-DEFINE\nMOVE 1 TO #SUBCTA\nWRITE #CTA #SUBCTA #TXT\nEND\n"
+	a := Analyze("X.NSP", src, nil)
+	for name, format := range map[string]string{"#CTA": "P", "#SUBCTA": "N", "#TXT": "A"} {
+		if f := a.Data.Lookup(name); f == nil || f.Format != format {
+			t.Errorf("%s: %+v", name, f)
+		}
+	}
+	if f := a.Data.Lookup("#TXT"); f == nil || !f.Init {
+		t.Errorf("#TXT con INIT: %+v", f)
+	}
+}

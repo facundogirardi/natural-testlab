@@ -1,0 +1,7 @@
+DB: 000 FILE: 046  - CUENTAS                          DEFAULT SEQUENCE:
+T L DB Name                              F Leng  S D Remark
+- - -- --------------------------------  - ----  - - ------------------------
+  1 AA SUCURSAL                          N  4.0  N D
+  1 AB NRO-CUENTA                        N 10.0  N D NUMERO DE CUENTA
+  1 AC TITULAR                           A   40  N
+  1 AD SALDO                             P 13.2  N

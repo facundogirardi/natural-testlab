@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"natural-testlab/internal/casegen"
+	"natural-testlab/internal/engine"
 	"natural-testlab/internal/natural"
 )
 
@@ -23,11 +24,25 @@ import (
 func calibrar(args []string) (int, error) {
 	fset := flag.NewFlagSet("calibrar", flag.ContinueOnError)
 	verbose := fset.Bool("v", false, "detalle por programa")
+	muestra := fset.Int("muestra", 0, "arma una planilla con N hallazgos al azar para marcar si son reales")
+	sevs := fset.String("sev", "alta", "severidades de la muestra: alta, media, baja, info (separadas por coma)")
+	out := fset.String("o", "muestra-hallazgos.csv", "planilla de la muestra")
+	seed := fset.Uint64("semilla", 1, "semilla del azar (la misma semilla da la misma muestra)")
+	check := fset.String("verificar", "", "planilla de muestra ya marcada: calcula la precisión por categoría")
 	pos, err := parse(fset, args, "v")
-	if err != nil || len(pos) != 1 {
-		return 2, errors.New("uso: ntl calibrar CARPETA [-v]")
+	if err == nil && *check != "" {
+		return verificar(*check)
 	}
-	areas := map[string]string{} // nombre → ruta
+	if err != nil || len(pos) != 1 {
+		return 2, errors.New("uso: ntl calibrar CARPETA [-v] [-muestra N [-sev alta,media] [-o muestra.csv]]\n     ntl calibrar -verificar muestra.csv")
+	}
+	var smp *sampler
+	if *muestra > 0 {
+		smp = newSampler(*muestra, *sevs, *seed)
+	}
+	areas := map[string]string{}            // nombre → ruta (la primera que aparece)
+	byApp := map[string]map[string]string{} // aplicación → nombre → ruta: se busca primero ahí
+	ddms := 0
 	var progs []string
 	err = filepath.WalkDir(pos[0], func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -46,6 +61,17 @@ func calibrar(args []string) (int, error) {
 			if _, ok := areas[name]; !ok {
 				areas[name] = path
 			}
+			if app := engine.AppOf(path); app != "" {
+				if byApp[app] == nil {
+					byApp[app] = map[string]string{}
+				}
+				byApp[app][name] = path
+			}
+		case ".NSD": // DDM: el analizador los pide como "DDM:NOMBRE"
+			if _, ok := areas["DDM:"+name]; !ok {
+				areas["DDM:"+name] = path
+				ddms++
+			}
 		case ".NSP", ".NSN":
 			progs = append(progs, path)
 		}
@@ -58,13 +84,20 @@ func calibrar(args []string) (int, error) {
 		return 2, fmt.Errorf("no hay programas (.NSP, .NSN) en %s", pos[0])
 	}
 	sort.Strings(progs)
-	load := func(area string) string {
-		if p, ok := areas[strings.ToUpper(area)]; ok {
-			if b, err := os.ReadFile(p); err == nil {
-				return string(b)
+	loaderFor := func(app string) natural.AreaLoader {
+		return func(area string) string {
+			area = strings.ToUpper(area)
+			p, ok := byApp[app][area]
+			if !ok {
+				p, ok = areas[area]
 			}
+			if ok {
+				if b, err := os.ReadFile(p); err == nil {
+					return string(b)
+				}
+			}
+			return ""
 		}
-		return ""
 	}
 
 	var st struct {
@@ -73,6 +106,8 @@ func calibrar(args []string) (int, error) {
 		missing, warnings, simErrors                                                        map[string]int
 		probed, rulesAll, copyErrs                                                          int
 		noProbe                                                                             map[string]int
+		noInputWhy                                                                          map[string]int
+		noInputSample                                                                       map[string][]string
 		review, reviewSev                                                                   map[string]int
 		reviewProgs                                                                         int
 		badCopies                                                                           int
@@ -80,6 +115,7 @@ func calibrar(args []string) (int, error) {
 	}
 	st.kinds, st.missing, st.warnings, st.simErrors = map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
 	st.noProbe = map[string]int{}
+	st.noInputWhy, st.noInputSample = map[string]int{}, map[string][]string{}
 	st.review, st.reviewSev = map[string]int{}, map[string]int{}
 	reviewEx := map[string][]string{}
 	cov := newCoverageStats()
@@ -98,7 +134,7 @@ func calibrar(args []string) (int, error) {
 					fmt.Printf("✖ %s: el analizador falló: %v\n", filepath.Base(path), r)
 				}
 			}()
-			a := natural.Analyze(filepath.Base(path), string(src), load)
+			a := natural.Analyze(filepath.Base(path), string(src), loaderFor(engine.AppOf(path)))
 			cases := casegen.Generate(a)
 			st.kinds[a.Kind]++
 			if len(a.Rules) == 0 {
@@ -106,6 +142,17 @@ func calibrar(args []string) (int, error) {
 			}
 			if len(a.WorkFilesIn)+len(a.Screens)+len(a.Parameters) == 0 {
 				st.noInputs++
+				why := a.Kind + " que no lee Adabas"
+				for _, d := range a.Adabas {
+					if d.Statement == "READ" || d.Statement == "FIND" || d.Statement == "GET" || d.Statement == "HISTOGRAM" {
+						why = a.Kind + " que recorre Adabas (la entrada es la base)"
+						break
+					}
+				}
+				st.noInputWhy[why]++
+				if len(st.noInputSample[why]) < 8 {
+					st.noInputSample[why] = append(st.noInputSample[why], filepath.Base(path))
+				}
 			}
 			for _, m := range a.Data.Missing {
 				st.missing[strings.ToUpper(m)]++
@@ -136,7 +183,13 @@ func calibrar(args []string) (int, error) {
 				if len(a.Review.Findings) > 0 {
 					st.reviewProgs++
 				}
+				srcLines := strings.Split(strings.ReplaceAll(string(src), "\r\n", "\n"), "\n")
 				for _, f := range a.Review.Findings {
+					code := ""
+					if f.Line > 0 && f.Line <= len(srcLines) {
+						code = strings.TrimSpace(srcLines[f.Line-1])
+					}
+					smp.add(sampleRow{prog: a.Program, sev: f.Severity, cat: f.Category, field: f.Field, msg: f.Message, code: code, line: f.Line})
 					k := f.Severity + " · " + f.Category
 					st.review[k]++
 					st.reviewSev[f.Severity]++
@@ -194,13 +247,20 @@ func calibrar(args []string) (int, error) {
 		}
 		return fmt.Sprintf("%d%%", n*100/d)
 	}
-	fmt.Printf("\nProgramas analizados: %d (data areas encontradas: %d)\n", st.total, len(areas))
+	fmt.Printf("\nProgramas analizados: %d (data areas, mapas y copycodes: %d · DDMs: %d)\n", st.total, len(areas)-ddms, ddms)
 	for _, k := range sortedByCount(st.kinds) {
 		fmt.Printf("  %-12s %d\n", k, st.kinds[k])
 	}
 	fmt.Printf("Fallas del analizador:          %d\n", st.panics)
 	fmt.Printf("Sin reglas detectadas:          %d (%s)\n", st.noRules, pct(st.noRules, st.total))
 	fmt.Printf("Sin entradas detectadas:        %d (%s)\n", st.noInputs, pct(st.noInputs, st.total))
+	for _, why := range sortedKeys(st.noInputWhy) {
+		fmt.Printf("    %6d  %s", st.noInputWhy[why], why)
+		if *verbose {
+			fmt.Printf(": %s", strings.Join(st.noInputSample[why], ", "))
+		}
+		fmt.Println()
+	}
 	fmt.Printf("Casos generados:                %d, %d a completar (%s)\n", st.cases, st.pending, pct(st.pending, st.cases))
 	fmt.Printf("Campos de entrada:              %d, %d con riesgo (%s)\n", st.fields, st.unchecked, pct(st.unchecked, st.fields))
 	fmt.Printf("Reglas con sonda (medibles):    %d de %d (%s); programas sin copia instrumentable: %d\n", st.probed, st.rulesAll, pct(st.probed, st.rulesAll), st.copyErrs)
@@ -241,6 +301,12 @@ func calibrar(args []string) (int, error) {
 		fmt.Println("  " + x)
 	}
 	cov.print(*verbose)
+	if smp != nil {
+		if err := smp.write(*out); err != nil {
+			return 2, err
+		}
+		fmt.Printf("\nMuestra: %d hallazgos (%s) de %d, en %s.\nMarcá en la columna \"real (si/no)\" si cada uno es un problema de verdad y después:  ntl calibrar -verificar %s\n", len(smp.rows), *sevs, smp.seen, *out, *out)
+	}
 	if st.panics > 0 || cov.encodeFail > 0 {
 		return 1, nil
 	}
@@ -273,4 +339,19 @@ func simWF(a *natural.Analysis) int {
 		}
 	}
 	return 32
+}
+
+// sortedKeys devuelve las claves de mayor a menor valor.
+func sortedKeys(m map[string]int) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if m[keys[i]] != m[keys[j]] {
+			return m[keys[i]] > m[keys[j]]
+		}
+		return keys[i] < keys[j]
+	})
+	return keys
 }

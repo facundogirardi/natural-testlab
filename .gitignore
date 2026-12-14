@@ -4,3 +4,5 @@ pruebas/
 *.exe
 .env
 *.tsbuildinfo
+bin/
+pruebas-demo/

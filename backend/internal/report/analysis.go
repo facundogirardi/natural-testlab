@@ -85,6 +85,9 @@ func reviewSections(b *strings.Builder, a *natural.Analysis, level int) {
 		b.WriteString("\n")
 	}
 
+	fmt.Fprintf(b, "%s Diagrama de contexto\n\n", h)
+	b.WriteString(contextDiagram(a, nil, nil))
+
 	fmt.Fprintf(b, "%s Relaciones\n\n", h)
 	if len(r.Relations) == 0 {
 		b.WriteString("_No usa data areas, subrutinas, otros objetos, archivos Adabas ni work files._\n\n")

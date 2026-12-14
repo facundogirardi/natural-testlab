@@ -40,6 +40,7 @@ import (
 	"natural-testlab/internal/engine"
 	"natural-testlab/internal/natural"
 	"natural-testlab/internal/report"
+	"natural-testlab/internal/runner"
 )
 
 const usage = `ntl - pruebas de programas Natural/Adabas
@@ -61,6 +62,8 @@ Uso:
   ntl funcional PROGRAMA [-o archivo.md|.docx|.html]
                                               documento funcional: objetivo, reglas de negocio, casos de uso,
                                               escenarios de aceptación y plantilla para pedir un cambio
+  ntl host verificar [-job]                   verifica la conexión con el mainframe (Zowe, perfil, STEPLIB)
+                                              sin correr nada; con -job somete un IEFBR14 de prueba
   ntl preparar PROGRAMA -o CARPETA [-casos C01,C02] [-hlq HLQ]
                                               arma entradas EBCDIC y JCL para el host, sin enviar nada
   ntl precondiciones PROGRAMA [-fuente archivo.NSP] [-casos C01,C02] [-confirmar]
@@ -102,6 +105,8 @@ func run(args []string) (int, error) {
 		return analizar(rest)
 	case "servir":
 		return servir()
+	case "host":
+		return host(rest)
 	}
 	e, err := engine.Open(root())
 	if err != nil {
@@ -823,4 +828,54 @@ func writeBatchSummary(path string, rs []engine.BatchResult, tot engine.Summary,
 	}
 	b.WriteString("\nEl detalle de cada programa: `ntl reporte PROGRAMA CORRIDA`.\n")
 	return os.WriteFile(path, []byte(b.String()), 0o644)
+}
+
+// host verifica la conexión con el mainframe sin correr ningún programa.
+func host(args []string) (int, error) {
+	fs := flag.NewFlagSet("host", flag.ContinueOnError)
+	job := fs.Bool("job", false, "además somete un job vacío (IEFBR14) para probar la tarjeta JOB")
+	pos, err := parse(fs, args, "job")
+	if err != nil || len(pos) != 1 || pos[0] != "verificar" {
+		return 2, errors.New("uso: ntl host verificar [-job]")
+	}
+	cfg, err := engine.LoadConfig(root())
+	if err != nil {
+		return 2, err
+	}
+	fmt.Printf("Verificando la conexión con el mainframe (configuración: %s)\n", filepath.Join(root(), "ntl.json"))
+	if cfg.Runner != "zowe" {
+		fmt.Printf("  (hoy runner es %q: las corridas no van al mainframe hasta poner \"runner\": \"zowe\")\n", cfg.Runner)
+	}
+	if *job {
+		fmt.Println("  con -job: se somete un job vacío (IEFBR14), que no ejecuta Natural ni toca datos")
+	}
+	fmt.Println()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	bad := 0
+	for _, c := range runner.CheckHost(ctx, cfg.Zowe, cfg.Online, nil, *job, os.TempDir()) {
+		mark := "✔"
+		switch {
+		case c.Skip:
+			mark = "–"
+		case !c.OK:
+			mark = "✖"
+			bad++
+		}
+		fmt.Printf("%s %s", mark, c.What)
+		if c.Detail != "" {
+			fmt.Printf(": %s", c.Detail)
+		}
+		fmt.Println()
+		if c.Hint != "" && (!c.OK || c.Skip) {
+			fmt.Printf("    → %s\n", c.Hint)
+		}
+	}
+	fmt.Println()
+	if bad > 0 {
+		fmt.Println("Hay puntos para corregir antes de correr en el mainframe.")
+		return 1, nil
+	}
+	fmt.Println("Listo. Siguiente paso: ntl preparar PROGRAMA -o CARPETA para revisar el JCL, y después ntl probar PROGRAMA -casos C01 -confirmar.")
+	return 0, nil
 }

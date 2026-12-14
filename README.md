@@ -14,6 +14,7 @@ Le das el fuente de un programa y el testlab:
 8. Arma la **documentación**: el análisis técnico y un **documento funcional** para el área usuaria (objetivo, reglas de negocio, casos de uso, escenarios de aceptación y plantilla para pedir un cambio), en **Word, PDF o Markdown**.
 9. Con la **aplicación entera** cargada (programas, data areas, mapas, DDMs y JCL) muestra el **sistema**: quién llama a quién, qué programas leen y graban cada archivo Adabas, en qué job corre cada programa, y responde «¿a quién afecta si cambio esto?».
 10. Corre **muchos programas a la vez** (`ntl probar -todos -paralelo 8`, o desde la web) con un resumen por programa, para una regresión completa antes de un pase.
+11. Sirve para **saber todo** de la aplicación desde un solo lugar: una **búsqueda global** (programas, campos, archivos, textos de mensajes, jobs, datasets), el **árbol de llamadas** de cada programa, el **rastreo de un campo** (de dónde le llega el valor, dónde decide, a dónde va y qué otros programas lo usan) y la **cadena de cada job** con quién crea y quién lee cada dataset. Todo con **diagramas** de cajas y flechas, que también van en los documentos.
 
 ```
 fuente .NSP + data areas ──▶ análisis ──▶ casos + archivos de entrada
@@ -29,11 +30,11 @@ fuente .NSP + data areas ──▶ análisis ──▶ casos + archivos de entra
                      reporte.md + paquete .zip (entradas y salidas) ──▶ conformidad por mail
 ```
 
-> Los fuentes de `ejemplos/fuentes` y todos los datos de prueba son ficticios.
+> Los fuentes de `ejemplos/` (programas, la biblioteca de ejemplo con sus JCL y DDMs) y todos los datos de prueba son ficticios.
 
 ## Contenido
 
-- [Instalación](#instalación)
+- [Instalación](#instalación) · [Arranque rápido: un solo comando](#arranque-rápido-un-solo-comando)
 - [Tutorial: un batch de punta a punta](#tutorial-un-batch-de-punta-a-punta)
 - [Ejemplo online con Adabas](#ejemplo-online-con-adabas)
 - [Qué casos genera](#qué-casos-genera)
@@ -41,6 +42,7 @@ fuente .NSP + data areas ──▶ análisis ──▶ casos + archivos de entra
 - [Análisis del programa y revisión del código](#análisis-del-programa-y-revisión-del-código)
 - [Documento funcional](#documento-funcional) (Word, PDF o Markdown)
 - [Sistema: biblioteca entera e impacto](#sistema-biblioteca-entera-e-impacto)
+- [Explorar: búsqueda, árbol de llamadas, campos, jobs y datasets](#explorar-búsqueda-árbol-de-llamadas-campos-jobs-y-datasets)
 - [Cobertura](#cobertura)
 - [Impacto de un cambio de fuente](#impacto-de-un-cambio-de-fuente)
 - [Editar casos y agregar casos propios](#editar-casos-y-agregar-casos-propios)
@@ -48,7 +50,7 @@ fuente .NSP + data areas ──▶ análisis ──▶ casos + archivos de entra
 - [Precondiciones de Adabas](#precondiciones-de-adabas)
 - [Reporte y evidencia](#reporte-y-evidencia)
 - [Varios programas a la vez](#varios-programas-a-la-vez)
-- [Ejecutar en el mainframe](#ejecutar-en-el-mainframe)
+- [Ejecutar en el mainframe](#ejecutar-en-el-mainframe) · [Primera prueba con Zowe, paso a paso](#primera-prueba-con-zowe-paso-a-paso)
 - [Calibrar el analizador con tus fuentes](#calibrar-el-analizador-con-tus-fuentes)
 - [Línea de comandos](#línea-de-comandos)
 - [Configuración (`ntl.json`)](#configuración-ntljson)
@@ -70,6 +72,29 @@ cd backend && go build -o ntl ./cmd/ntl              # en Windows: ntl.exe
 Los ejemplos de abajo usan `go run ./cmd/ntl` desde `backend/`; con el binario compilado es lo mismo con `./ntl`.
 
 La **raíz de trabajo** (donde se guardan programas, casos, corridas y la configuración) es la variable `NTL_RAIZ`, por defecto `./pruebas`. La primera vez se crea `ntl.json` apuntando a un **simulador** (`cmd/ntl-sim`) que imita a los programas de ejemplo, así se puede ver el ciclo completo sin mainframe.
+
+### Arranque rápido: un solo comando
+
+Desde la carpeta del repositorio:
+
+| Sistema | Comando |
+|---|---|
+| Windows (doble clic o consola) | `iniciar.cmd` |
+| Windows PowerShell | `.\iniciar.ps1` |
+| Linux, Mac o Git Bash | `./iniciar.sh` |
+
+Compila lo que haga falta (la primera vez instala las dependencias de la web; después, solo si cambió algún fuente), levanta el servidor y abre el navegador en `http://127.0.0.1:8080`. **Ctrl+C** lo detiene. Si ya está corriendo, solo abre el navegador.
+
+| Opción (PowerShell · bash) | Qué hace |
+|---|---|
+| `-Demo` · `--demo` | Carga la **biblioteca de ejemplo** (`ejemplos/biblioteca`: un menú, un subprograma, tres batch, dos jobs encadenados, DDMs) en `pruebas-demo/`, para ver todo funcionando sin fuentes propios |
+| `-Raiz D:\testlab` · `--raiz DIR` | Otra raíz de trabajo (por defecto `./pruebas` o `NTL_RAIZ`) |
+| `-Puerto 9090` · `--puerto 9090` | Otro puerto |
+| `-Desarrollo` · `--desarrollo` | Además levanta Vite con recarga en caliente en `:5173` (para modificar la web) |
+| `-Recompilar` · `--recompilar` | Fuerza la compilación de la web y del backend |
+| `-SinNavegador` · `--sin-navegador` | No abre el navegador |
+
+El ejecutable queda en `bin/` y no se sube al repositorio.
 
 ## Tutorial: un batch de punta a punta
 
@@ -201,7 +226,10 @@ Lo que hay en la web, de un vistazo:
 | **Programa** → Reglas y validaciones | Cada regla con lo que provoca, los campos de entrada y qué se valida de cada uno, y las precondiciones de Adabas. |
 | **Programa** → Casos | Filtros, **agrupados por regla**, editar y agregar casos, ejecutar todos o los seleccionados. |
 | **Programa** → Corridas / corrida | Resultado por caso, salidas contra la línea base campo por campo, fijar la línea base, reporte `.md` y `.zip`. |
+| **Programa** → Mapa y campos | **Árbol de llamadas** (quién lo llama, qué llama, archivos Adabas y jobs, como diagrama) y **rastreo de un campo** con su diagrama de flujo. |
 | **Sistema** (`#/sistema`) | Archivos Adabas con quién lee y quién graba, objetos más usados, llamados sin cargar y **análisis de impacto**. |
+| **Sistema** → Jobs y datasets | Todos los jobs y datasets; cada **job** con el diagrama de su cadena (pasos en orden, qué lee y qué deja cada uno) y cada **dataset** con quién lo crea y quién lo lee. |
+| **Búsqueda** (barra de arriba) | Busca en todo: programas, quién usa un objeto, campos de Adabas, textos de mensajes, jobs y datasets. |
 
 Los menús **Análisis** y **Documento funcional** bajan cada documento en **Word**, **PDF** (página lista para imprimir) o **Markdown**.
 
@@ -353,12 +381,35 @@ En la web: **Cargar una biblioteca entera → Elegir carpeta** en la página de 
 Con la biblioteca cargada:
 
 - **DDM**: el análisis completa el formato de cada campo de las vistas con el del DDM y avisa si un `FIND`/`READ ... BY`/`HISTOGRAM` usa un campo que no es descriptor (NAT3061) o que no existe, y si el formato de la vista no coincide con el del DDM. En el resumen del programa aparecen los campos que usa de cada archivo, con su número de file y si son descriptores.
-- **JCL**: lee los pasos que ejecutan Natural (`EXEC PGM=NAT…`, el `LOGON`, el programa y `FIN` del `CMSYNIN`) y los `DD CMWKFnn`. El resumen del programa muestra **en qué job y paso corre** y qué dataset es cada work file. Solo lee: no interpreta procedimientos ni símbolos.
+- **JCL**: lee **todos los pasos** de cada job (Natural, SORT, utilitarios, procedimientos) con sus DD: dataset, `DISP`, líneas de continuación, concatenaciones, generaciones de GDG (`(+1)`, `(0)`) y temporales (`&&`). En los pasos Natural reconoce el `LOGON`, los programas del `CMSYNIN` y, con el análisis del programa, si un `CMWKFnn` se lee o se graba. El resumen del programa muestra **en qué job y paso corre** y qué dataset es cada work file. No expande procedimientos ni resuelve símbolos.
 - **Quién lo usa**: en el resumen de cada programa, los programas que lo llaman (`CALLNAT`, `FETCH`, `PERFORM`, `USING`…).
 - **Sistema** (`#/sistema`, `GET /api/sistema`): cuántos programas hay de cada tipo, cada archivo Adabas con los programas que lo **leen** y los que lo **graban**, los objetos más usados y los que se llaman pero no están cargados.
 - **Análisis de impacto** (`GET /api/sistema/buscar?q=`): «¿qué programas toco si cambio esto?». Se busca por subprograma, subrutina, data area, mapa, archivo Adabas (nombre del DDM o número de file) o campo de Adabas, y dice qué programas lo usan, cómo y en qué líneas.
 
 La lista de programas se pagina y se busca, para trabajar con miles.
+
+## Explorar: búsqueda, árbol de llamadas, campos, jobs y datasets
+
+Con la biblioteca cargada, el testlab sirve para **entender la aplicación**, no solo para probarla. Todos los diagramas son de cajas y flechas en columnas: al pasar el mouse por una caja se resaltan sus relaciones, con un clic se abre, y cada uno se baja como imagen **SVG** (botón SVG) para pegarlo en un documento.
+
+**Búsqueda global** (la caja de la barra de arriba, `GET /api/buscar?q=`). Escribís cualquier cosa y devuelve, agrupado:
+
+- **Quién lo usa**: si es un subprograma, subrutina, data area, mapa, archivo o campo de Adabas, los programas que lo usan y en qué líneas (el análisis de impacto).
+- **Programas** cuyo nombre o comentario lo contiene (con su tipo y aplicación).
+- **Campos de Adabas** con ese nombre y qué programas los usan.
+- **Textos**: los mensajes y títulos de los programas (`'CLIENTE INEXISTENTE'`): «¿qué programa muestra este mensaje?».
+- **Jobs** y **datasets** que lo contienen.
+
+**Árbol de llamadas** (programa → *Mapa y campos*, `GET /api/programas/{p}/arbol?arriba=2&abajo=3&archivos=1`): a la izquierda los jobs donde corre y los programas que lo llaman (hasta N niveles), en el centro el programa, a la derecha lo que llama (`CALLNAT`, `FETCH`, `PERFORM` externo) y los archivos Adabas que lee o graba cada uno (las flechas que graban, en rojo). Los objetos llamados que no están cargados aparecen punteados; los que tienen hallazgos graves, con un círculo rojo.
+
+**Rastreo de un campo** (misma pestaña, `GET /api/programas/{p}/campos/{campo}`): elegís un campo y muestra, sentencia por sentencia, qué se hace con él — de dónde le llega el valor (pantalla, work file, Adabas, un `MOVE`/`COMPUTE`), dónde se compara, si es clave de búsqueda, a dónde sale (reporte, work file, `STORE`/`UPDATE`, `CALLNAT`) — con un diagrama de flujo y la tabla de líneas filtrable. Si el campo es de Adabas, agrega **qué otros programas lo graban, lo leen o buscan por él**; si viene de una data area, qué otros programas usan esa data area. Reconoce `VISTA.CAMPO` e índices.
+
+**Jobs y datasets** (*Sistema → Jobs y datasets*, `GET /api/sistema/jobs`, `…/jobs/{job}`, `GET /api/sistema/datasets?q=`, `…/datasets/{dsn}`):
+
+- Cada **job** con el diagrama de su cadena: los pasos de arriba hacia abajo (con su `COND`), a la izquierda los datasets que lee cada paso y a la derecha los que crea o graba. Debajo, el detalle de cada paso y cada DD con su rol (**crea**, **agrega**, **actualiza**, **lee**).
+- Cada **dataset** con los pasos que lo crean o graban y los que lo leen, de todos los jobs cargados. Un dataset que ningún JCL cargado graba se marca como **origen externo**.
+
+Los documentos (análisis y documento funcional, en Markdown, Word y PDF) llevan además un **diagrama de contexto** del programa: qué lo ejecuta, qué recibe, qué produce y a quién llama. En Markdown va como diagrama Mermaid (GitHub y la mayoría de los visores lo dibujan), en PDF/HTML como imagen y en Word como lista de relaciones.
 
 ## Cobertura
 
@@ -554,6 +605,75 @@ En la web, en **Programas**: marcá los programas y **Ejecutar seleccionados**, 
 
 ## Ejecutar en el mainframe
 
+### Primera prueba con Zowe, paso a paso
+
+La primera vez conviene ir de lo más inocuo a lo real, verificando cada paso. Nada de esto graba en Adabas.
+
+**1. Instalar la Zowe CLI** (necesita Node) y, si tu instalación usa RSE, su plugin:
+
+```bash
+npm install -g @zowe/cli
+zowe plugins install @ibm/rse-api-for-zowe-cli      # solo si usás RSE en lugar de z/OSMF
+zowe --version
+```
+
+**2. Crear y probar el perfil** con los datos de tu instalación (host, puerto, usuario):
+
+```bash
+zowe config init                       # crea zowe.config.json y pide usuario y clave
+zowe zosmf check status                # z/OSMF: tiene que responder el estado del sistema
+zowe zos-files list data-set "MIUSR.*" # tiene que listar tus datasets
+```
+
+**3. Configurar `ntl.json`** en la raíz de trabajo. Partí de [`ejemplos/ntl.zowe.json`](ejemplos/ntl.zowe.json) y reemplazá **todos** los valores por los de tu instalación (los del ejemplo son ficticios):
+
+| Campo | Qué poner |
+|---|---|
+| `args_extra` | El perfil de Zowe si tenés más de uno: `["--zosmf-profile", "desa"]` |
+| `hlq` | El calificador donde el testlab puede crear y borrar datasets de prueba (`TUUSUARIO.NTL`) |
+| `job_card` | La tarjeta JOB que usás siempre (cuenta, `CLASS`, `MSGCLASS`); `{job}` se reemplaza por el nombre del job |
+| `job_nombre` | Cómo se llaman los jobs: `{caso}` (C01), `{prog}`, `{n}` (número de secuencia). Por defecto `NTL{caso}`. Si tu instalación exige que empiece con tu usuario: `"MIUSR{n}"`. Se corta a 8 caracteres |
+| `steplib` | La librería de carga de Natural batch |
+| `natbatch` y `parm` | El programa del `EXEC` y los parámetros dinámicos que usa tu instalación en batch |
+| `libreria` | La librería Natural donde **ya está catalogado** el programa a probar |
+| `libreria_simulada` | Una librería de prueba (solo hace falta para programas que graban en Adabas o para medir cobertura) |
+
+Para la primera prueba dejá `"cobertura": {"medir": false}` y elegí un **batch que no grabe en Adabas**: así corre el programa original desde `libreria` y no hace falta catalogar nada.
+
+**4. Verificar la conexión** (solo lee; no somete nada):
+
+```bash
+ntl host verificar
+```
+
+Revisa, uno por uno: la configuración, la Zowe CLI, el perfil (lista `HLQ.*`), que existan las `steplib` y si falta la librería de prueba. Cada ✖ viene con qué corregir. Cuando todo da ✔, probá la tarjeta JOB con un job vacío:
+
+```bash
+ntl host verificar -job                # somete un IEFBR14: no ejecuta Natural ni toca datos; espera CC 0000
+```
+
+**5. Revisar lo que se va a mandar**, sin conectarse:
+
+```bash
+ntl importar PROGRAMA.NSP              # o ntl biblioteca CARPETA
+ntl preparar PROGRAMA -o paquete -casos C01
+```
+
+Mirá `paquete/C01/JOB.jcl` (tarjeta, `STEPLIB`, `LOGON`, DDs) y `LEEME.txt` (los datasets que se van a crear).
+
+**6. Correr un solo caso**:
+
+```bash
+ntl probar PROGRAMA -casos C01                # sin -confirmar: muestra el plan y no se conecta
+ntl probar PROGRAMA -casos C01 -confirmar     # sube las entradas, somete, espera y baja las salidas
+```
+
+El resultado sale **NUEVO** (todavía no hay línea base). Revisá el RC, el spool y las salidas en la web (`iniciar.cmd` → el programa → Corridas). Si están bien, fijalas como línea base; desde ahí, cada corrida compara contra ellas.
+
+**7. Después**: el resto de los casos, los programas que graban (con Adabas simulado: `ntl preparar` deja la copia `-SIMULADO.NSP` para catalogar en `libreria_simulada`), la cobertura medida y varios programas a la vez (`-paralelo 2` en el host).
+
+Si algo falla, el mensaje dice en qué paso (subir, someter, esperar, bajar) y el JCL y el log quedan en la carpeta de la corrida. Los datasets de prueba quedan en `HLQ.PROGRAMA.CASO.*`.
+
 ### Revisar antes de mandar: `ntl preparar`
 
 ```bash
@@ -573,6 +693,7 @@ Configurá la Zowe CLI con un perfil z/OSMF que funcione (`zowe zosmf check stat
     "args_extra": ["--zosmf-profile", "desa"],
     "hlq": "USR1234.NTL",
     "job_card": ["//{job} JOB (ACCT),'NTL PRUEBA',CLASS=A,MSGCLASS=X,NOTIFY=&SYSUID"],
+    "job_nombre": "NTL{caso}",
     "steplib": ["SAG.NAT.LOAD"],
     "natbatch": "NATBATCH",
     "parm": "IM=D,MADIO=0,MT=0,MAXCL=0",
@@ -625,7 +746,11 @@ ntl calibrar CARPETA [-v]
 
 Analiza **todos** los programas y subprogramas de una carpeta (por ejemplo, el repositorio de fuentes del equipo, buscando las data areas en toda la carpeta) y resume qué tan bien los entiende: tipos, programas sin reglas o sin entradas detectadas, casos a completar, campos con riesgo, programas que graban en Adabas y cuántos se pueden simular, data areas que faltan, y las advertencias más comunes (con `-v`, un ejemplo de cada una y el detalle por programa). Además **arma las entradas de cada caso en texto y en EBCDIC** (lo mismo que haría una corrida o `ntl preparar`) y muestra los errores agrupados, y mide la **cobertura** de todos los programas: total y sin las reglas internas, programas al 100%, reglas sin casos o solo con casos a completar (por tipo y origen) y por qué quedan casos a completar. También arma la **copia de prueba** de cada programa (con sondas de cobertura y, si graba, con Adabas simulado), cuenta cuántas reglas se pueden medir y **controla cada copia**: que el analizador encuentre en ella las mismas reglas que en el original y que cada referencia por número de línea siga apuntando al mismo tipo de sentencia. Termina con código 1 si el analizador falla o si algún caso no se puede armar. También resume la **revisión del código**: cuántos hallazgos hay de cada severidad y categoría (con `-v`, ejemplos de cada una). Sirve para encontrar los patrones que el analizador todavía no reconoce y para ver qué problemas son más comunes en los fuentes del equipo.
 
-**Solo lee y muestra estadísticas por pantalla**: no guarda nada ni lo envía a ningún lado. Corrélo en tu máquina, sobre tu copia de los fuentes.
+**Medir la precisión de los hallazgos.** `-muestra 60 -sev alta -o muestra.csv` arma además una muestra al azar de hallazgos (de las severidades pedidas) con la línea de código de cada uno, en un CSV que abre Excel. Marcás en la columna *real* si cada uno es un problema de verdad (`si`/`no`) y `ntl calibrar -verificar muestra.csv` calcula la precisión por categoría. Sirve para saber cuánto confiar en cada tipo de hallazgo y cuáles conviene mejorar.
+
+Las data areas se buscan primero en la carpeta de la **misma aplicación** que el programa (en una biblioteca real, distintas aplicaciones tienen data areas con el mismo nombre y distinto contenido) y después en el resto; lo mismo hace `ntl biblioteca` al cargar.
+
+**Solo lee y muestra estadísticas por pantalla** (y el CSV de la muestra, si lo pedís): no envía nada a ningún lado. Corrélo en tu máquina, sobre tu copia de los fuentes.
 
 ## Línea de comandos
 
@@ -644,8 +769,11 @@ ntl funcional PROGRAMA [-o funcional.md|.docx|.html]    documento funcional: reg
 ntl preparar PROGRAMA -o CARPETA [-casos ...] [-hlq X]  entradas EBCDIC + JCL por caso, sin tocar el host
 ntl precondiciones PROGRAMA [-fuente X.NSP] [-casos ...] [-confirmar]
                                                         verifica en Adabas (solo lectura) los datos que piden los casos
-ntl calibrar CARPETA [-v]                               estadísticas del analizador sobre todos los fuentes
-ntl servir                                              interfaz web (http://127.0.0.1:8080)
+ntl host verificar [-job]                               verifica Zowe, perfil, HLQ y STEPLIB (-job: somete un IEFBR14)
+ntl calibrar CARPETA [-v] [-muestra N -sev alta -o muestra.csv]
+                                                        estadísticas del analizador sobre todos los fuentes
+ntl calibrar -verificar muestra.csv                     precisión de los hallazgos según la muestra revisada
+ntl servir                                              interfaz web (http://127.0.0.1:8080; más simple: iniciar.cmd / iniciar.sh)
 ```
 
 ## Configuración (`ntl.json`)
@@ -727,6 +855,11 @@ La web usa esta API, que también sirve para integrarlo con otras herramientas. 
 | `POST /api/biblioteca` | Carga una tanda de la biblioteca (multipart `archivos`, hasta 64 MB) |
 | `GET /api/sistema` | Resumen del sistema cargado |
 | `GET /api/sistema/buscar?q=` | Impacto: qué programas usan un objeto, archivo o campo |
+| `GET /api/buscar?q=` | Búsqueda global: programas, usos, campos de Adabas, textos, jobs y datasets |
+| `GET /api/programas/{p}/arbol?arriba=2&abajo=3&archivos=1` | Árbol de llamadas (nodos y flechas, en niveles) |
+| `GET /api/programas/{p}/campos/{campo}` | Rastreo de un campo: usos por línea, diagrama y otros programas que lo usan |
+| `GET /api/sistema/jobs` · `…/jobs/{job}` | Jobs cargados; un job con sus pasos, DDs y el diagrama de la cadena |
+| `GET /api/sistema/datasets?q=` · `…/datasets/{dsn}` | Datasets; quién crea, graba y lee uno, con su diagrama |
 | `GET /api/estado?programas=A,B` | Si las pruebas de cada programa están OK (para el control de pases) |
 | `GET /healthz` | Para el balanceador o el contenedor |
 
@@ -779,7 +912,8 @@ La imagen trae la Zowe CLI y el simulador. Para el runner `zowe`, montá tu conf
 - Las validaciones contra valores que calcula el programa (vectores, fechas del sistema) quedan a completar.
 - La copia con Adabas simulado se genera con `COMPRESS` + `WRITE WORK FILE`: catalogala una vez en la librería de prueba de tu instalación para validarla antes de confiar en ella.
 - La copia instrumentada se controla con el analizador (mismas reglas, mismas referencias), no con el compilador de Natural: el primer catalogado en la librería de prueba es la validación final.
-- El JCL se lee tal cual: no se resuelven procedimientos (`PROC`), símbolos (`&HLQ`) ni `INCLUDE`; un programa que solo se ejecuta a través de un procedimiento no muestra su job.
+- El JCL se lee tal cual: un paso que llama a un procedimiento (`PROC`) aparece como tal, pero no se expande su contenido; no se resuelven símbolos (`&HLQ`) ni `INCLUDE`. Un programa que solo se ejecuta dentro de un procedimiento no muestra su job, y un dataset con símbolos aparece con el símbolo. El orden entre jobs (el planificador) no está en el JCL: la cadena entre jobs se ve por los datasets que comparten.
+- El rastreo de un campo clasifica cada sentencia por su forma (`MOVE … TO`, `IF`, `WRITE WORK`…): no sigue el valor a través de `REDEFINE` ni de los parámetros de otro programa.
 - El sistema y el impacto ven lo que está cargado: lo que se llama de forma dinámica (`CALLNAT #NOMBRE`) o vive en otra biblioteca no cargada aparece como «no cargado» o no aparece.
 - Los documentos en Word y PDF salen del mismo Markdown: formato simple (títulos, tablas, listas), pensado para editar, no para imprimir con la plantilla de la empresa.
 
@@ -787,7 +921,8 @@ La imagen trae la Zowe CLI y el simulador. Para el runner `zowe`, montá tu conf
 
 ```bash
 cd backend && gofmt -l . && go vet ./... && go test ./...
-cd frontend && npm run build    # tsc + vite; npm run dev con el backend en :8080
+cd frontend && npm run build    # tsc + vite
+./iniciar.sh --desarrollo        # backend + Vite con recarga en caliente (Windows: .\iniciar.ps1 -Desarrollo)
 ```
 
 Estructura del backend (Go; la única dependencia es `golang.org/x/text`, para las code pages EBCDIC):
@@ -798,11 +933,11 @@ Estructura del backend (Go; la única dependencia es `golang.org/x/text`, para l
 | `cmd/ntl-sim` | Simulador de los programas de ejemplo, para los tests y para probar sin host |
 | `internal/natural` | Analizador de fuentes Natural: DEFINE DATA, reglas, entradas y salidas, revisión del código, DDM, copia instrumentada |
 | `internal/casegen` | Generación de casos y cobertura estimada |
-| `internal/engine` | Importar, correr (uno o varios), comparar, línea base, impacto, biblioteca, sistema, descartes |
+| `internal/engine` | Importar, correr (uno o varios), comparar, línea base, impacto, biblioteca, sistema, descartes, búsqueda global, árbol de llamadas, rastreo de campos, jobs y datasets |
 | `internal/runner` | Ejecución: Zowe (RSE / z/OSMF) o comando local |
-| `internal/jcl` | Lectura de los JCL: job, paso, programa y datasets |
+| `internal/jcl` | Lectura de los JCL: jobs completos, pasos, DDs con DISP, GDG y temporales |
 | `internal/report` | Reporte de corrida, análisis y documento funcional en Markdown |
-| `internal/doc` | Markdown a Word (.docx) y a HTML imprimible |
+| `internal/doc` | Markdown a Word (.docx) y a HTML imprimible, con los diagramas en SVG |
 | `internal/api` | API HTTP |
 | `internal/codec`, `ebcdic`, `numeric`, `compare`, `store` | Formatos de registro, EBCDIC, empaquetados, comparación y almacenamiento en archivos |
 

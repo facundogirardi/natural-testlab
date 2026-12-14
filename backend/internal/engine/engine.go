@@ -75,6 +75,7 @@ type Program struct {
 	Cases      []casegen.Case    `json:"casos"`
 	SourceHash string            `json:"fuente_sha256"`
 	Files      []string          `json:"archivos_fuente"`
+	App        string            `json:"aplicacion,omitempty"`
 }
 
 var sourceExt = map[string]bool{".NSP": true, ".NSN": true, ".NSS": true, ".NSH": true, ".NAT": true, ".TXT": true}
@@ -83,6 +84,12 @@ var areaExt = []string{".NSL", ".NSA", ".NSG", ".NSM", ".NSC"} // data areas, ma
 // Import guarda el fuente (y sus data areas), lo analiza y genera los casos.
 // Si el programa ya existía, conserva los casos manuales o editados.
 func (e *Engine) Import(files map[string][]byte) (*Program, error) {
+	return e.ImportApp(files, "")
+}
+
+// ImportApp importa un programa de una aplicación: sus data areas, mapas y copycodes se buscan
+// primero en la biblioteca de esa aplicación (como Natural con su biblioteca y sus STEPLIB).
+func (e *Engine) ImportApp(files map[string][]byte, app string) (*Program, error) {
 	var main string
 	for name := range files { // preferir el programa o subprograma
 		ext := strings.ToUpper(filepath.Ext(name))
@@ -118,10 +125,15 @@ func (e *Engine) Import(files map[string][]byte) (*Program, error) {
 			return nil, err
 		}
 	}
-	return e.analyze(prog, strings.ToUpper(filepath.Base(main)))
+	return e.analyze(prog, strings.ToUpper(filepath.Base(main)), app)
 }
 
-func (e *Engine) analyze(prog, mainFile string) (*Program, error) {
+func (e *Engine) analyze(prog, mainFile, app string) (*Program, error) {
+	if app == "" { // se conserva la aplicación con la que se cargó
+		var old programMeta
+		_ = e.Store.ReadJSON(prog, &old, "programa.json")
+		app = old.App
+	}
 	dir, err := e.Store.Path(prog, "fuente")
 	if err != nil {
 		return nil, err
@@ -130,7 +142,7 @@ func (e *Engine) analyze(prog, mainFile string) (*Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	a := natural.Analyze(mainFile, string(src), e.loader(dir))
+	a := natural.Analyze(mainFile, string(src), e.loader(dir, app))
 	a.Program = prog
 	generated := casegen.Generate(a)
 
@@ -156,6 +168,7 @@ func (e *Engine) analyze(prog, mainFile string) (*Program, error) {
 	}
 	sum := sha256.Sum256(src)
 	p := &Program{Name: prog, Analysis: a, Cases: cases, SourceHash: hex.EncodeToString(sum[:]), Files: names}
+	p.App = app
 	if err := e.Store.WriteJSON(prog, p.meta(mainFile), "programa.json"); err != nil {
 		return nil, err
 	}
@@ -165,7 +178,7 @@ func (e *Engine) analyze(prog, mainFile string) (*Program, error) {
 	if err := e.Store.WriteJSON(prog, cases, "casos.json"); err != nil {
 		return nil, err
 	}
-	if err := e.Store.WriteJSON(prog, refsOf(a), "referencias.json"); err != nil {
+	if err := e.Store.WriteJSON(prog, refsOf(a, string(src), app), "referencias.json"); err != nil {
 		return nil, err
 	}
 	e.invalidateSystem()
@@ -185,10 +198,11 @@ type programMeta struct {
 	Main       string `json:"fuente_principal"`
 	SourceHash string `json:"fuente_sha256"`
 	Analyzer   int    `json:"version_analizador,omitempty"`
+	App        string `json:"aplicacion,omitempty"` // carpeta de la aplicación: sus data areas se buscan primero ahí
 }
 
 func (p *Program) meta(main string) programMeta {
-	return programMeta{Main: main, SourceHash: p.SourceHash, Analyzer: natural.AnalyzerVersion}
+	return programMeta{Main: main, SourceHash: p.SourceHash, Analyzer: natural.AnalyzerVersion, App: p.App}
 }
 
 // mergeGenerated agrega los generados con IDs que no choquen con los manuales.
@@ -217,7 +231,21 @@ func (e *Engine) Reanalyze(prog string) (*Program, error) {
 	if err := e.Store.ReadJSON(prog, &m, "programa.json"); err != nil {
 		return nil, err
 	}
-	return e.analyze(prog, m.Main)
+	return e.analyze(prog, m.Main, m.App)
+}
+
+// source devuelve el fuente principal guardado del programa.
+func (e *Engine) source(prog string) (string, error) {
+	var m programMeta
+	if err := e.Store.ReadJSON(prog, &m, "programa.json"); err != nil {
+		return "", err
+	}
+	p, err := e.Store.Path(prog, "fuente", m.Main)
+	if err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(p)
+	return string(b), err
 }
 
 // Load lee un programa.
@@ -233,9 +261,9 @@ func (e *Engine) Load(prog string) (*Program, error) {
 	// analizado con una versión anterior: se reanaliza el fuente guardado
 	// (los casos manuales y editados se conservan)
 	if m.Analyzer < natural.AnalyzerVersion && m.Main != "" {
-		return e.analyze(prog, m.Main)
+		return e.analyze(prog, m.Main, m.App)
 	}
-	p.SourceHash = m.SourceHash
+	p.SourceHash, p.App = m.SourceHash, m.App
 	if err := e.Store.ReadJSON(prog, &p.Analysis, "analisis.json"); err != nil {
 		return nil, err
 	}

@@ -37,6 +37,13 @@ func (f DDMField) IsKey() bool {
 // Field busca un campo por nombre largo o corto.
 func (d *DDM) Field(name string) (DDMField, bool) {
 	name = strings.ToUpper(name)
+	// calificado con la vista (VISTA.CAMPO) y con índice de múltiple o periódico (CAMPO(1))
+	if i := strings.LastIndexByte(name, '.'); i >= 0 {
+		name = name[i+1:]
+	}
+	if i := strings.IndexByte(name, '('); i > 0 {
+		name = strings.TrimSpace(name[:i])
+	}
 	for _, f := range d.Fields {
 		if f.Name == name || f.Short == name {
 			return f, true

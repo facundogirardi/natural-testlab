@@ -6,10 +6,11 @@ import {
   Section, StatusBadge, TYPE_ICON, TYPE_LABEL,
 } from "../components/UI";
 import CaseEditor from "./CaseEditor";
+import { CallTreeView, FieldTraceView } from "./ProgramMap";
 
 type CaseFilter = "todos" | "listos" | "completar" | "sin-base" | "fallaron" | string;
 
-export default function ProgramPage({ prog, tab: tabParam, config }: { prog: string; tab: string; config: Config | null }) {
+export default function ProgramPage({ prog, tab: tabParam, sub, config }: { prog: string; tab: string; sub?: string; config: Config | null }) {
   const [p, setP] = useState<ProgramDetail | null>(null);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -156,6 +157,7 @@ export default function ProgramPage({ prog, tab: tabParam, config }: { prog: str
         <a className={tab === "casos" ? "active" : ""} href={base("casos")}>Casos <span className="count">{p.casos.length}</span></a>
         <a className={tab === "corridas" ? "active" : ""} href={base("corridas")}>Corridas <span className="count">{p.corridas.length}</span></a>
         <a className={tab === "fuente" ? "active" : ""} href={base("fuente")}>Datos (DEFINE DATA)</a>
+        <a className={tab === "mapa" ? "active" : ""} href={base("mapa")}>Mapa y campos</a>
       </nav>
 
       {tab === "casos" && (
@@ -167,6 +169,8 @@ export default function ProgramPage({ prog, tab: tabParam, config }: { prog: str
       {tab === "reglas" && a.adabas.some((d) => ["READ", "FIND", "GET", "HISTOGRAM"].includes(d.sentencia)) && <PreconditionsView prog={p.programa} host={!!config?.en_host} />}
       {tab === "fuente" && <DataView fields={a.datos.campos} missing={a.datos.data_areas_faltantes} />}
       {tab === "corridas" && <RunsView p={p} />}
+      {tab === "mapa" && <CallTreeView prog={p.programa} />}
+      {tab === "mapa" && <FieldTraceView key={sub ?? ""} prog={p.programa} fields={a.datos.campos} initial={sub} />}
 
       {config && tab === "casos" && config.runner === "comando" && (
         <p className="hint">Se ejecuta con un comando local ({config.entorno}). Para ejecutar en el mainframe, configurá <code>runner: "zowe"</code> en ntl.json.</p>

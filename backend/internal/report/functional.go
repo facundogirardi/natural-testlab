@@ -101,6 +101,17 @@ func (f *functional) write(generated time.Time) {
 	if a.Review != nil && a.Review.Summary != "" {
 		fmt.Fprintf(b, "**Qué hace:** %s\n\n", a.Review.Summary)
 	}
+	var callers, jobs []string
+	if f.u != nil {
+		for _, c := range f.u.CalledBy {
+			callers = append(callers, c.Program)
+		}
+		for _, j := range f.u.Jobs {
+			jobs = append(jobs, j.Job)
+		}
+	}
+	b.WriteString("**Vista general** (de dónde recibe datos, a dónde los deja y con quién se relaciona):\n\n")
+	b.WriteString(contextDiagram(a, callers, jobs))
 
 	f.execution()
 	f.inputs()

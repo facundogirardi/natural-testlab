@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api";
 import type { Hit, SystemSummary } from "../types";
 import { Empty, Icon, Notice, Search, Section, TYPE_LABEL } from "../components/UI";
@@ -19,7 +19,7 @@ function Names({ list, max = 12 }: { list: string[] | null | undefined; max?: nu
 }
 
 /** La aplicación cargada como un todo: archivos Adabas, objetos más usados, faltantes y análisis de impacto. */
-export default function SystemPage() {
+export default function SystemPage({ tab, jobs }: { tab: "resumen" | "jobs"; jobs: ReactNode }) {
   const [s, setS] = useState<SystemSummary | null>(null);
   const [error, setError] = useState("");
   const [q, setQ] = useState("");
@@ -36,8 +36,9 @@ export default function SystemPage() {
   }
   const ask = (t: string) => { setQ(t); search(t); scrollTo({ top: 0, behavior: "smooth" }); };
 
-  if (error && !s) return <Notice kind="bad">{error}</Notice>;
-  if (!s) return <p className="muted">Cargando…</p>;
+  if (tab !== "jobs" && error && !s) return <Notice kind="bad">{error}</Notice>;
+  if (tab !== "jobs" && !s) return <p className="muted">Cargando…</p>;
+  if (!s) return <section><nav className="tabs"><a href="#/sistema">Resumen e impacto</a><a className="active" href="#/sistema/jobs">Jobs y datasets</a></nav>{jobs}</section>;
   const ft = fileQ.trim().toUpperCase();
   const files = s.archivos.filter((f) => !ft || f.ddm.includes(ft) || String(f.file ?? "") === ft);
   const byProg = hits ? [...new Set(hits.list.map((h) => h.programa))] : [];
@@ -47,9 +48,14 @@ export default function SystemPage() {
       <div className="page-head">
         <div>
           <h1>Sistema</h1>
-          <p className="lead">Toda la aplicación cargada: qué programas tocan cada archivo Adabas, qué objetos se usan más, qué falta cargar y a quién afecta un cambio.</p>
+          <p className="lead">Toda la aplicación cargada: qué programas tocan cada archivo Adabas, qué objetos se usan más, qué falta cargar, a quién afecta un cambio y la cadena de jobs y datasets.</p>
         </div>
       </div>
+      <nav className="tabs">
+        <a className={tab === "resumen" ? "active" : ""} href="#/sistema">Resumen e impacto</a>
+        <a className={tab === "jobs" ? "active" : ""} href="#/sistema/jobs">Jobs y datasets</a>
+      </nav>
+      {tab === "jobs" ? jobs : <>
 
       {s.programas === 0 ? (
         <div className="card"><Empty icon="grid" title="Todavía no hay programas cargados">Cargá la biblioteca entera desde <a href="#/">Programas</a> (botón «Elegir carpeta»).</Empty></div>
@@ -142,6 +148,7 @@ export default function SystemPage() {
           </div>
         </>
       )}
+      </>}
     </section>
   );
 }

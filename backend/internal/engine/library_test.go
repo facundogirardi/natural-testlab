@@ -113,3 +113,38 @@ func TestBiblioteca(t *testing.T) {
 		t.Fatal("clave inválida")
 	}
 }
+
+// Dos aplicaciones con una LDA del mismo nombre y distinto contenido: cada programa usa la de su
+// aplicación, como Natural con su biblioteca.
+func TestAreasPorAplicacion(t *testing.T) {
+	e, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prog := func(field string) []byte {
+		return []byte("DEFINE DATA LOCAL USING COMUNL\nEND-DEFINE\nINPUT " + field + "\nWRITE " + field + "\nEND\n")
+	}
+	if _, err := e.ImportLibrary(map[string][]byte{
+		"AAA/Programs/PROGA.NSP":          prog("#CAMPO-A"),
+		"AAA/Local Data Areas/COMUNL.NSL": []byte("DEFINE DATA LOCAL\n1 #CAMPO-A (A3)\nEND-DEFINE\n"),
+		"BBB/Programs/PROGB.NSP":          prog("#CAMPO-B"),
+		"BBB/Local Data Areas/COMUNL.NSL": []byte("DEFINE DATA LOCAL\n1 #CAMPO-B (N5)\nEND-DEFINE\n"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for prog, want := range map[string]string{"PROGA": "#CAMPO-A", "PROGB": "#CAMPO-B"} {
+		p, err := e.Load(prog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f := p.Analysis.Data.Lookup(want); f == nil || f.Name == "" {
+			t.Fatalf("%s: %s tiene que salir de la LDA de su aplicación", prog, want)
+		}
+		if p.App == "" {
+			t.Fatalf("%s: falta la aplicación", prog)
+		}
+	}
+	if got := AppOf("CTP/Local Data Areas/X.NSL"); got != "CTP" {
+		t.Fatalf("AppOf: %q", got)
+	}
+}

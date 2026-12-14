@@ -87,3 +87,12 @@ func TestClaveDeHallazgoEstable(t *testing.T) {
 		t.Fatal("la clave tiene que ignorar los números y distinguir el campo")
 	}
 }
+
+func TestCampoCalificadoConLaVista(t *testing.T) {
+	d := ParseDDM("CLIENTES", ddmClientes)
+	for _, n := range []string{"CLI.NRO-CLIENTE", "NRO-CLIENTE(1)", "CLI.ESTADO"} {
+		if _, ok := d.Field(n); !ok {
+			t.Errorf("%s tiene que encontrarse en el DDM", n)
+		}
+	}
+}

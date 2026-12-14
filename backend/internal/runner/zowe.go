@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"text/template"
 	"time"
 )
@@ -26,6 +27,7 @@ type ZoweConfig struct {
 	ExtraArgs  []string            `json:"args_extra"`        // p. ej. ["--zosmf-profile", "desa"]
 	HLQ        string              `json:"hlq"`               // calificador de los datasets de prueba: USUARIO.NTL
 	JobCard    []string            `json:"job_card"`          // líneas de la tarjeta JOB (el nombre del job se reemplaza en {job})
+	JobName    string              `json:"job_nombre"`        // nombre del job: {caso} {prog} {n}; por defecto NTL{caso}. Si tu instalación exige el usuario: "MIUSR{n}"
 	Steplib    []string            `json:"steplib"`           // librerías de carga de Natural
 	NatBatch   string              `json:"natbatch"`          // programa del EXEC (NATBATCH, o el nucleus de la instalación)
 	NatParm    string              `json:"parm"`              // PARM del EXEC (parámetros dinámicos de Natural)
@@ -124,12 +126,30 @@ func (z *Zowe) DSN(job Job, dd string) string {
 	return fmt.Sprintf("%s.%s.%s.%s", z.cfg.HLQ, q(job.Program), q(job.CaseID), q(dd))
 }
 
+var jobSeq atomic.Uint32
+
+// JobName arma el nombre del job con la plantilla zowe.job_nombre: {caso} (C01), {prog} (el
+// programa) y {n} (un carácter que rota, 0-9 A-Z, para que jobs simultáneos no se llamen igual
+// y JES no los ponga en fila). Máximo 8 caracteres.
+func (z *Zowe) JobName(job Job) string {
+	t := z.cfg.JobName
+	if t == "" {
+		t = "NTL{caso}"
+	}
+	const digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	name := strings.NewReplacer("{caso}", job.CaseID, "{prog}", job.Program, "{n}", string(digits[int(jobSeq.Add(1)-1)%36])).Replace(strings.NewReplacer("{CASO}", "{caso}", "{PROG}", "{prog}", "{N}", "{n}").Replace(t))
+	name = regexp.MustCompile(`[^A-Z0-9#@$]`).ReplaceAllString(strings.ToUpper(name), "")
+	if name == "" || name[0] >= '0' && name[0] <= '9' {
+		name = "N" + name
+	}
+	return name[:min(8, len(name))]
+}
+
 // JCL genera el JCL del caso.
 func (z *Zowe) JCL(job Job, screenLines []string) (string, error) {
 	var syn bytes.Buffer
 	t := template.Must(template.New("jcl").Parse(jclTemplate))
-	jobName := "NTL" + strings.ToUpper(job.CaseID)
-	jobName = jobName[:min(8, len(jobName))]
+	jobName := z.JobName(job)
 	var card []string
 	for _, l := range z.cfg.JobCard {
 		card = append(card, strings.ReplaceAll(l, "{job}", jobName))

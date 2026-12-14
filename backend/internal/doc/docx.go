@@ -54,6 +54,12 @@ func document(blocks []Block) string {
 			runs := append([]Run{{Text: mark + "\t"}}, Inline(bl.Text)...)
 			para(&b, fmt.Sprintf(`<w:pStyle w:val="ListParagraph"/><w:tabs><w:tab w:val="left" w:pos="%d"/></w:tabs><w:ind w:left="%d" w:hanging="300"/>`, ind, ind), runs)
 		case "code":
+			if IsDiagram(bl.Text) {
+				for _, l := range DiagramList(bl.Text) {
+					para(&b, `<w:pStyle w:val="ListParagraph"/><w:ind w:left="360" w:hanging="300"/>`, []Run{{Text: "→\t" + l}})
+				}
+				break
+			}
 			for _, l := range strings.Split(bl.Text, "\n") {
 				para(&b, `<w:pStyle w:val="Code"/>`, []Run{{Text: l, Code: true}})
 			}

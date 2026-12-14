@@ -903,8 +903,12 @@ func (rv *reviewer) variables() int {
 		return 0
 	}
 	n := 0
+	var unusedLocal []string // se informan juntas: una por una tapan los hallazgos importantes
 	areaUnused := map[string][]string{}
 	var areaOrder []string
+	viewUnused := map[string][]string{}
+	var viewOrder, paramUnused []string
+	viewRef := map[string]string{} // con un solo campo sin uso, el hallazgo apunta al campo
 	for _, f := range u.all {
 		if f.IsGroup() || f.Redefine || strings.Contains(f.Name, "FILLER") {
 			continue
@@ -929,9 +933,11 @@ func (rv *reviewer) variables() int {
 		case view != nil:
 			n++
 			if !read && !written && !u.stViews[view] && !u.inRedef[f] {
-				rv.add(Finding{Severity: SevInfo, Category: CatUnused, Field: rv.ref(f),
-					Message: fmt.Sprintf("El campo %s de la vista %s no se usa: Adabas lo lee igual en cada acceso.", f.Name, view.Name),
-					Hint:    "Sacarlo de la vista achica el registro que se lee (mejor rendimiento)."})
+				if _, ok := viewUnused[view.Name]; !ok {
+					viewOrder = append(viewOrder, view.Name)
+				}
+				viewUnused[view.Name] = append(viewUnused[view.Name], f.Name)
+				viewRef[view.Name] = rv.ref(f)
 			}
 			if u.stViews[view] && !u.dbViews[view] && !written && !f.Init {
 				rv.add(Finding{Severity: SevMed, Category: CatNoValue, Field: rv.ref(f),
@@ -951,9 +957,7 @@ func (rv *reviewer) variables() int {
 		case f.Section == "PARAMETER":
 			n++
 			if !read && !written {
-				rv.add(Finding{Severity: SevLow, Category: CatUnused, Field: f.Name,
-					Message: fmt.Sprintf("El parámetro %s no se usa en el programa.", f.Name),
-					Hint:    "Si quedó de una versión anterior, revisar a quién llama con él antes de sacarlo."})
+				paramUnused = append(paramUnused, f.Name)
 			}
 			continue
 		default:
@@ -968,9 +972,7 @@ func (rv *reviewer) variables() int {
 			if u.inRedef[f] {
 				continue // una parte de un REDEFINE sin uso es normal (describe el registro)
 			}
-			rv.add(Finding{Severity: SevLow, Category: CatUnused, Field: f.Name, Line: 0,
-				Message: fmt.Sprintf("%s (%s) está definida y no se usa.", f.Name, f.FormatString()),
-				Hint:    "Sacarla del DEFINE DATA (o revisar si falta código que la use)."})
+			unusedLocal = append(unusedLocal, fmt.Sprintf("%s (%s)", f.Name, f.FormatString()))
 		case !read && !written && init:
 			if !u.inRedef[f] {
 				rv.add(Finding{Severity: SevInfo, Category: CatUnused, Field: f.Name,
@@ -995,6 +997,37 @@ func (rv *reviewer) variables() int {
 				Message: fmt.Sprintf("%s se usa (línea %d) y nunca se le asigna un valor ni tiene INIT: siempre vale %s.", f.Name, firstRead, emptyValue(f)),
 				Hint:    "Falta asignarlo, o es una constante que conviene declarar con INIT/CONST."})
 		}
+	}
+	switch {
+	case len(unusedLocal) == 1:
+		rv.add(Finding{Severity: SevLow, Category: CatUnused, Field: strings.SplitN(unusedLocal[0], " ", 2)[0],
+			Message: unusedLocal[0] + " está definida y no se usa.",
+			Hint:    "Sacarla del DEFINE DATA (o revisar si falta código que la use)."})
+	case len(unusedLocal) > 1:
+		rv.add(Finding{Severity: SevLow, Category: CatUnused,
+			Message: fmt.Sprintf("%d variables están definidas y no se usan: %s.", len(unusedLocal), strings.Join(unusedLocal, ", ")),
+			Hint:    "Sacarlas del DEFINE DATA (o revisar si falta código que las use). Achica el programa y evita confusiones."})
+	}
+	for _, view := range viewOrder {
+		names := viewUnused[view]
+		msg := fmt.Sprintf("De la vista %s no se usan %d campos: %s. Adabas los lee igual en cada acceso.", view, len(names), strings.Join(names, ", "))
+		field := view
+		if len(names) == 1 {
+			msg = fmt.Sprintf("El campo %s de la vista %s no se usa: Adabas lo lee igual en cada acceso.", names[0], view)
+			field = viewRef[view]
+		}
+		rv.add(Finding{Severity: SevInfo, Category: CatUnused, Field: field, Message: msg,
+			Hint: "Sacarlos de la vista achica el registro que se lee (mejor rendimiento)."})
+	}
+	switch {
+	case len(paramUnused) == 1:
+		rv.add(Finding{Severity: SevLow, Category: CatUnused, Field: paramUnused[0],
+			Message: fmt.Sprintf("El parámetro %s no se usa en el programa.", paramUnused[0]),
+			Hint:    "Si quedó de una versión anterior, revisar a quién llama con él antes de sacarlo."})
+	case len(paramUnused) > 1:
+		rv.add(Finding{Severity: SevLow, Category: CatUnused,
+			Message: fmt.Sprintf("%d parámetros no se usan en el programa: %s.", len(paramUnused), strings.Join(paramUnused, ", ")),
+			Hint:    "Si quedaron de una versión anterior, revisar a quién llama con ellos antes de sacarlos."})
 	}
 	for _, area := range areaOrder {
 		names := areaUnused[area]
@@ -1993,6 +2026,21 @@ func (rv *reviewer) inputFields() {
 	}
 	condKw := toSet("IF WHEN VALUE DECIDE ACCEPT REJECT INPUT DEFINE REINPUT")
 	aliases := a.Data.Aliases()
+	inUnused, inLine := map[string][]string{}, map[string]int{}
+	var inOrder []string
+	defer func() {
+		for _, o := range inOrder {
+			names := inUnused[o]
+			msg := fmt.Sprintf("%s llega en la entrada (%s) y el programa no lo usa.", names[0], o)
+			field := names[0]
+			if len(names) > 1 {
+				msg = fmt.Sprintf("%d campos llegan en la entrada (%s) y el programa no los usa: %s.", len(names), o, strings.Join(names, ", "))
+				field = ""
+			}
+			rv.add(Finding{Severity: SevLow, Category: CatUnused, Field: field, Line: inLine[o], Message: msg,
+				Hint: "Si el dato debería influir (p. ej. una fecha de proceso), falta la lógica; si no, es solo parte del layout."})
+		}
+	}()
 	for _, fc := range a.Fields {
 		group := append([]string{fc.Field}, fc.Via...)
 		for name, info := range aliases {
@@ -2002,12 +2050,19 @@ func (rv *reviewer) inputFields() {
 		}
 		switch {
 		case rv.inputUnused(fc):
-			rv.add(Finding{Severity: SevLow, Category: CatUnused, Field: fc.Field, Line: rv.inputLine(fc),
-				Message: fmt.Sprintf("%s llega en la entrada (%s) y el programa no lo usa.", fc.Field, fc.Origin),
-				Hint:    "Si el dato debería influir (p. ej. una fecha de proceso), falta la lógica; si no, es solo parte del layout."})
+			if _, ok := inUnused[fc.Origin]; !ok {
+				inOrder = append(inOrder, fc.Origin)
+				inLine[fc.Origin] = rv.inputLine(fc)
+			}
+			inUnused[fc.Origin] = append(inUnused[fc.Origin], fc.Field)
 		case fc.Risk != "":
+			// alta solo si el dato viene de afuera sin control y entra en una cuenta: un parámetro ya
+			// lo tipó el que llama y un work file lo escribió otro programa (riesgo real pero menor)
 			sev := SevMed
-			if len(fc.Calc) > 0 {
+			switch {
+			case fc.Origin == "parámetro":
+				sev = SevLow
+			case len(fc.Calc) > 0 && !strings.HasPrefix(fc.Origin, "work file"):
 				sev = SevHigh
 			}
 			rv.add(Finding{Severity: sev, Category: CatUnvalidated, Field: fc.Field, Line: firstInt(fc.Calc, rv.inputLine(fc)),

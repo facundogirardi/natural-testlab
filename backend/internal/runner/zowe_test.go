@@ -102,3 +102,59 @@ func TestZoweOnlineYAbend(t *testing.T) {
 		t.Fatal("retcode")
 	}
 }
+
+func TestNombreDeJob(t *testing.T) {
+	cfg := DefaultZowe()
+	cfg.HLQ = "TST.NTL"
+	for _, c := range []struct{ tmpl, want string }{
+		{"", "NTLC01"},
+		{"MIUSR{n}", "MIUSR"},
+		{"x{prog}", "XCTAS002"},
+		{"{caso}{N}", "C01"},
+	} {
+		cfg.JobName = c.tmpl
+		z, err := NewZowe(cfg, OnlineConfig{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := z.JobName(Job{CaseID: "C01", Program: "CTAS0020"})
+		if !strings.HasPrefix(got, c.want) || len(got) > 8 {
+			t.Errorf("%q: %q", c.tmpl, got)
+		}
+	}
+	cfg.JobName = "MIUSR{n}"
+	z, _ := NewZowe(cfg, OnlineConfig{}, nil)
+	if a, b := z.JobName(Job{CaseID: "C01"}), z.JobName(Job{CaseID: "C01"}); a == b {
+		t.Errorf("{n} tiene que rotar: %s %s", a, b)
+	}
+}
+
+func TestVerificarHost(t *testing.T) {
+	cfg := DefaultZowe()
+	if cs := CheckHost(context.Background(), cfg, OnlineConfig{}, nil, false, t.TempDir()); len(cs) != 1 || cs[0].OK {
+		t.Fatalf("sin configurar: %+v", cs)
+	}
+	cfg.HLQ = "TST.NTL"
+	var calls []string
+	ex := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		switch {
+		case args[0] == "--version":
+			return []byte("8.1.0\n"), nil
+		case strings.Contains(strings.Join(args, " "), "list data-set SAG.NAT.LOAD"):
+			return []byte("SAG.NAT.LOAD\n"), nil
+		case args[0] == "zos-jobs":
+			return []byte(`{"jobid":"JOB01234","retcode":"CC 0000"}`), nil
+		}
+		return []byte(""), nil
+	}
+	cs := CheckHost(context.Background(), cfg, OnlineConfig{}, ex, true, t.TempDir())
+	for _, c := range cs {
+		if !c.OK && !c.Skip {
+			t.Fatalf("todo debería estar OK: %+v", cs)
+		}
+	}
+	if !strings.Contains(strings.Join(calls, "\n"), "zos-files list data-set TST.NTL.*") {
+		t.Fatalf("tiene que listar el HLQ (solo lectura): %v", calls)
+	}
+}

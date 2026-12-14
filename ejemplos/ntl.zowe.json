@@ -1,0 +1,22 @@
+{
+  "runner": "zowe",
+  "zowe": {
+    "api": "zosmf",
+    "args_extra": ["--zosmf-profile", "desa"],
+    "hlq": "MIUSR.NTL",
+    "job_card": [
+      "//{job} JOB (CUENTA),'NTL PRUEBA',CLASS=A,MSGCLASS=X,",
+      "//             MSGLEVEL=(1,1),NOTIFY=&SYSUID"
+    ],
+    "job_nombre": "NTL{caso}",
+    "steplib": ["SAG.NAT.LOAD"],
+    "natbatch": "NATBATCH",
+    "parm": "IM=D,MADIO=0,MT=0,MAXCL=0",
+    "libreria": "PRUEBAS",
+    "libreria_simulada": "NTLSIM",
+    "code_page": "cp037",
+    "timeout_seg": 300
+  },
+  "adabas": { "modo": "simulado" },
+  "cobertura": { "medir": false }
+}

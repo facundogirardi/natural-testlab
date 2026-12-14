@@ -51,6 +51,10 @@ func HTML(w io.Writer, md string) error {
 			}
 			b.WriteString("<li" + cls + ">" + inlineHTML(bl.Text) + "</li>")
 		case "code":
+			if IsDiagram(bl.Text) {
+				b.WriteString(`<div class="dg">` + DiagramSVG(bl.Text) + "</div>")
+				break
+			}
 			b.WriteString("<pre>" + html.EscapeString(bl.Text) + "</pre>")
 		case "hr":
 			b.WriteString("<hr>")
@@ -115,6 +119,7 @@ li{margin:.25rem 0}
 li.l1{margin-left:1.4rem}li.l2{margin-left:2.8rem}
 code{font-family:Consolas,"Cascadia Mono",monospace;font-size:.88em;background:#f2f4f8;border-radius:4px;padding:0 .25rem}
 pre{font-family:Consolas,monospace;font-size:.82rem;background:#f2f4f8;padding:.8rem 1rem;border-radius:8px;overflow-x:auto}
+.dg{margin:1rem 0;overflow-x:auto;border:1px solid #e6e8ee;border-radius:8px;padding:.5rem;background:#fff}.dg svg{max-width:100%;height:auto}
 .tw{overflow-x:auto;margin:.4rem 0 1rem}
 table{border-collapse:collapse;width:100%;font-size:.88rem}
 th,td{border:1px solid #d6dbe6;padding:.4rem .55rem;vertical-align:top;text-align:left}

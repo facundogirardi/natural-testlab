@@ -18,7 +18,7 @@ const (
 
 // AnalyzerVersion cambia cuando el análisis mejora de forma que los programas
 // ya importados deben reanalizarse (p. ej. formatos que antes no se entendían).
-const AnalyzerVersion = 12 // 8: revisión del código (Review); 9: comentario de cada campo; 10: DDM y clave de hallazgos; 11: sin el encabezado de exportación en el comentario; 12: pantallas repetidas en el resumen
+const AnalyzerVersion = 13 // 8: revisión del código (Review); 9: comentario de cada campo; 10: DDM y clave de hallazgos; 11: sin el encabezado de exportación en el comentario; 12: pantallas repetidas en el resumen; 13: áreas por aplicación, campos calificados, avisos agrupados
 
 // Analysis es el resultado del análisis de un programa.
 type Analysis struct {
@@ -122,6 +122,13 @@ type srcLine struct {
 
 var seqNumRe = regexp.MustCompile(`^\d{4}\s`)
 
+var defineRe = regexp.MustCompile(`^(\s*)DEFINE\s+DATA\b`)
+
+// normDefine deja "DEFINE DATA" con un solo blanco: en los fuentes aparece "DEFINE  DATA".
+func normDefine(up string) string {
+	return defineRe.ReplaceAllString(up, "${1}DEFINE DATA")
+}
+
 // splitLines quita comentarios y numeración, y pasa a mayúsculas fuera de los literales.
 func splitLines(src string) []srcLine {
 	var out []srcLine
@@ -139,7 +146,7 @@ func splitLines(src string) []srcLine {
 		if len(code) < len(line) {
 			comment = strings.TrimSpace(strings.Trim(strings.TrimSpace(line[len(code)+2:]), "*/ "))
 		}
-		out = append(out, srcLine{N: i + 1, Text: upperCode(code), Comment: comment})
+		out = append(out, srcLine{N: i + 1, Text: normDefine(upperCode(code)), Comment: comment})
 	}
 	return out
 }

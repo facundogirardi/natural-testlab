@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -34,6 +35,33 @@ func IsProgramFile(name string) bool {
 
 func (e *Engine) libraryDir() string { return filepath.Join(e.Store.Root, "biblioteca") }
 
+func (e *Engine) appDir(app string) string { return filepath.Join(e.libraryDir(), "aplicaciones", app) }
+
+// typeDirs son las carpetas por tipo de objeto que arman NaturalONE y las exportaciones.
+var typeDirs = map[string]bool{
+	"programs": true, "subprograms": true, "subroutines": true, "maps": true, "copycodes": true, "helproutines": true,
+	"local data areas": true, "global data areas": true, "parameter data areas": true, "data areas": true,
+	"ddms": true, "ddm": true, "jcl": true, "cobol": true, "text": true, "texts": true, "functions": true,
+	"classes": true, "dialogs": true, "adapters": true, "src": true, "nat": true, "natural": true,
+}
+
+// AppOf deduce la aplicación (la biblioteca Natural) de la ruta de un fuente: la carpeta que lo
+// contiene, salteando las carpetas por tipo de objeto. APP/Local Data Areas/X.NSL → APP.
+func AppOf(path string) string {
+	dirs := strings.FieldsFunc(filepath.ToSlash(filepath.Dir(path)), func(r rune) bool { return r == '/' })
+	for len(dirs) > 0 && typeDirs[strings.ToLower(dirs[len(dirs)-1])] {
+		dirs = dirs[:len(dirs)-1]
+	}
+	if len(dirs) == 0 {
+		return ""
+	}
+	app := strings.ToUpper(dirs[len(dirs)-1])
+	if !store.ValidName(app) || app == "." {
+		return ""
+	}
+	return app
+}
+
 // LibraryResult resume una carga de biblioteca.
 type LibraryResult struct {
 	Programs   []string          `json:"programas"`
@@ -53,6 +81,7 @@ func (e *Engine) ImportLibrary(files map[string][]byte) (*LibraryResult, error) 
 	seen := map[string]bool{}
 	var progs []string
 	progData := map[string][]byte{}
+	progApp := map[string]string{}
 	for path, data := range files {
 		base := strings.ToUpper(filepath.Base(strings.ReplaceAll(path, `\`, "/")))
 		ext := filepath.Ext(base)
@@ -71,9 +100,17 @@ func (e *Engine) ImportLibrary(files map[string][]byte) (*LibraryResult, error) 
 				progs = append(progs, base)
 			}
 			progData[base] = data
+			progApp[base] = AppOf(path)
 		case libraryExt[ext]:
 			if err := store.WriteFile(filepath.Join(e.libraryDir(), base), data); err != nil {
 				return nil, err
+			}
+			// el mismo nombre puede tener otro contenido en otra aplicación: se guarda también
+			// en la de la aplicación, que es la que se busca primero
+			if app := AppOf(path); app != "" {
+				if err := store.WriteFile(filepath.Join(e.appDir(app), base), data); err != nil {
+					return nil, err
+				}
 			}
 			res.Objects++
 		case ext == ".JCL" || ext == ".JOB" || ext == ".CNTL":
@@ -87,7 +124,7 @@ func (e *Engine) ImportLibrary(files map[string][]byte) (*LibraryResult, error) 
 	}
 	sort.Strings(progs)
 	for _, base := range progs {
-		p, err := e.Import(map[string][]byte{base: progData[base]})
+		p, err := e.ImportApp(map[string][]byte{base: progData[base]}, progApp[base])
 		if err != nil {
 			res.Errors[base] = err.Error()
 			continue
@@ -109,7 +146,12 @@ func (e *Engine) ImportLibrary(files map[string][]byte) (*LibraryResult, error) 
 
 // loader resuelve data areas, mapas, copycodes y DDM ("DDM:NOMBRE"): primero en la carpeta del
 // programa, después en la biblioteca.
-func (e *Engine) loader(dir string) natural.AreaLoader {
+func (e *Engine) loader(dir, app string) natural.AreaLoader {
+	dirs := []string{dir}
+	if app != "" && store.ValidName(app) {
+		dirs = append(dirs, e.appDir(app))
+	}
+	dirs = append(dirs, e.libraryDir())
 	return func(area string) string {
 		exts := areaExt
 		if strings.HasPrefix(area, "DDM:") {
@@ -119,7 +161,7 @@ func (e *Engine) loader(dir string) natural.AreaLoader {
 		if !store.ValidName(area) {
 			return ""
 		}
-		for _, d := range []string{dir, e.libraryDir()} {
+		for _, d := range dirs {
 			for _, ext := range exts {
 				if b, err := os.ReadFile(filepath.Join(d, area+ext)); err == nil {
 					return string(b)
@@ -175,8 +217,13 @@ func (e *Engine) Jobs(prog string) []jcl.Step {
 // Refs es lo que un programa usa de otros objetos, en chico: con esto se arma la vista del
 // sistema sin leer el análisis completo de miles de programas.
 type Refs struct {
+	Version  int            `json:"version,omitempty"`
 	Program  string         `json:"programa"`
 	Kind     string         `json:"tipo"`
+	App      string         `json:"aplicacion,omitempty"`
+	Texts    []string       `json:"textos,omitempty"`       // literales: mensajes, títulos (para la búsqueda)
+	WorkIn   []int          `json:"work_entrada,omitempty"` // work files que lee
+	WorkOut  []int          `json:"work_salida,omitempty"`  // work files que graba
 	Comment  string         `json:"comentario,omitempty"`
 	Uses     []Use          `json:"usa"`
 	Files    []FileUse      `json:"archivos,omitempty"`
@@ -201,8 +248,17 @@ type FileUse struct {
 	Lines  []int    `json:"lineas,omitempty"`
 }
 
-func refsOf(a *natural.Analysis) *Refs {
-	r := &Refs{Program: a.Program, Kind: a.Kind}
+// refsVersion cambia cuando Refs suma datos: las referencias anteriores se vuelven a armar.
+const refsVersion = 2
+
+func refsOf(a *natural.Analysis, src, app string) *Refs {
+	r := &Refs{Version: refsVersion, Program: a.Program, Kind: a.Kind, App: app, Texts: natural.Literals(src, 300)}
+	for _, w := range a.WorkFilesIn {
+		r.WorkIn = appendUniqInt(r.WorkIn, w.Number)
+	}
+	for _, w := range a.WorkFilesOut {
+		r.WorkOut = appendUniqInt(r.WorkOut, w.Number)
+	}
 	if a.Review != nil {
 		if len(a.Review.Comment) > 0 {
 			r.Comment = a.Review.Comment[0]
@@ -267,6 +323,13 @@ func refsOf(a *natural.Analysis) *Refs {
 	return r
 }
 
+func appendUniqInt(xs []int, x int) []int {
+	if slices.Contains(xs, x) {
+		return xs
+	}
+	return append(xs, x)
+}
+
 func appendUniq(xs []string, x string) []string {
 	for _, y := range xs {
 		if y == x {
@@ -281,11 +344,13 @@ type systemCache struct {
 	mu   sync.Mutex
 	refs []*Refs
 	at   time.Time
+	jobs *jobCache
 }
 
 func (e *Engine) invalidateSystem() {
 	e.sys.mu.Lock()
 	e.sys.refs = nil
+	e.sys.jobs = nil
 	e.sys.mu.Unlock()
 }
 
@@ -303,7 +368,7 @@ func (e *Engine) AllRefs() ([]*Refs, error) {
 	out := make([]*Refs, 0, len(progs))
 	for _, p := range progs {
 		var r Refs
-		if err := e.Store.ReadJSON(p, &r, "referencias.json"); err == nil && r.Program != "" {
+		if err := e.Store.ReadJSON(p, &r, "referencias.json"); err == nil && r.Program != "" && r.Version == refsVersion {
 			out = append(out, &r)
 			continue
 		}
@@ -312,7 +377,8 @@ func (e *Engine) AllRefs() ([]*Refs, error) {
 		if err != nil || prog.Analysis == nil {
 			continue
 		}
-		ref := refsOf(prog.Analysis)
+		src, _ := e.source(p)
+		ref := refsOf(prog.Analysis, src, prog.App)
 		_ = e.Store.WriteJSON(p, ref, "referencias.json")
 		out = append(out, ref)
 	}

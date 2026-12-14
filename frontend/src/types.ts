@@ -327,3 +327,57 @@ export interface PreconditionsPlan {
   error?: string;
   ultima?: Verification | null;
 }
+
+// ---------- exploración: diagramas, rastreo, búsqueda, jobs ----------
+
+export interface GraphNode {
+  id: string;
+  nombre: string;
+  tipo: string;
+  nivel: number;
+  raiz?: boolean;
+  cargado?: boolean;
+  detalle?: string;
+  graves?: number;
+  enlace?: string;
+}
+export interface GraphEdge { de: string; a: string; tipo: string; lineas?: number[] }
+export interface Graph { nodos: GraphNode[]; flechas: GraphEdge[]; recortado?: boolean }
+
+export interface FieldUse { linea: number; que: string; codigo: string; con?: string }
+export interface FieldTrace {
+  programa: string;
+  campo: string;
+  formato?: string;
+  seccion?: string;
+  data_area?: string;
+  vista?: string;
+  ddm?: string;
+  comentario?: string;
+  usos: FieldUse[] | null;
+  flujo: Graph;
+  otros_programas: { programa: string; como: string; via: string }[];
+  resumen: Record<string, number>;
+  pasa_a?: string[];
+  parecidos?: string[];
+  campos?: string[];
+}
+
+export interface JobSummary { job: string; archivo: string; comentario?: string; pasos: number; programas: string[]; datasets: number }
+export interface DSSummary { dsn: string; graban: number; leen: number; gdg?: boolean }
+export interface JobDD { dd: string; dsn?: string; generacion?: string; disp?: string; sysout?: string; en_linea?: boolean; dummy?: boolean; temporal?: boolean; concatenado?: boolean; rol?: string }
+export interface FullStep { paso: string; pgm: string; proc?: boolean; cond?: string; natural?: boolean; biblioteca?: string; programas?: string[]; comentario?: string; dds: JobDD[] }
+export interface JobDetail { job: string; archivo: string; comentario?: string; pasos: FullStep[]; flujo: Graph }
+export interface DSUse { job: string; paso: string; pgm: string; programas?: string[]; dd: string; disp?: string; generacion?: string; rol: string }
+export interface DatasetInfo { dsn: string; graban: DSUse[]; leen: DSUse[]; flujo: Graph }
+
+export interface GlobalResult {
+  consulta: string;
+  programas: { programa: string; tipo: string; aplicacion?: string; comentario?: string }[];
+  usos: Hit[];
+  campos: { ddm: string; campo: string; programas: string[] }[];
+  textos: { programa: string; texto: string }[];
+  jobs: JobSummary[];
+  datasets: DSSummary[];
+  hay_mas?: boolean;
+}

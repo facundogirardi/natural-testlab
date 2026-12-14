@@ -458,3 +458,57 @@ fieldset > button { margin-top: 0.5rem; }
 .record-label .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .record-fmt { color: var(--faint); font-weight: 500; font-size: 0.72rem; white-space: nowrap; }
 .record-field input { width: 100%; min-width: 0; padding: 0.3rem 0.45rem; background: var(--surface); }
+
+/* ---------- búsqueda global ---------- */
+.top-search { margin-left: auto; display: flex; align-items: center; gap: 0.45rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 0.2rem 0.8rem; color: var(--faint); min-width: min(26rem, 100%); }
+.top-search:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.top-search input { border: 0; background: transparent; outline: none; flex: 1; padding: 0.3rem 0; font: inherit; font-size: 0.88rem; color: var(--text); min-width: 0; }
+.top-search + .env { margin-left: 0; }
+.search-group { margin-top: 1.4rem; }
+.search-group h2 { display: flex; align-items: center; gap: 0.45rem; font-size: 1.02rem; margin: 0 0 0.55rem; }
+.search-group h2 .count, .search-group .count { font-size: 0.75rem; font-weight: 600; background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: 0 0.5rem; color: var(--muted); }
+.hits.padded { padding: 0.6rem 1rem; }
+mark { background: #ffe58a; color: inherit; border-radius: 3px; padding: 0 1px; }
+@media (prefers-color-scheme: dark) { mark { background: #6b5510; } }
+.code-line { font-family: "Cascadia Mono", ui-monospace, Consolas, monospace; font-size: 0.8rem; background: var(--code); border-radius: 5px; padding: 0.1rem 0.4rem; white-space: pre-wrap; word-break: break-word; }
+
+/* ---------- diagramas ---------- */
+.graph-bar { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.5rem; }
+.graph-legend { display: flex; flex-wrap: wrap; gap: 0.35rem 0.9rem; font-size: 0.78rem; color: var(--muted); }
+.legend-item { display: inline-flex; align-items: center; gap: 0.35rem; }
+.graph-canvas { overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+.graph-canvas svg { display: block; }
+.graph-canvas svg text { user-select: none; }
+.kpis.compact { margin: 0.25rem 0 0.9rem; }
+.kpis.compact .kpi { padding: 0.55rem 0.8rem; }
+.kpis.compact .kpi b { font-size: 1.25rem; }
+button.small { padding: 0.2rem 0.55rem; font-size: 0.8rem; min-height: 0; }
+.warning-text { color: var(--warning); }
+
+/* ---------- rastreo de campo ---------- */
+.trace-head { display: flex; align-items: center; flex-wrap: wrap; gap: 0.45rem; margin: 0.4rem 0 0.9rem; }
+.chip.good { background: var(--good-bg); color: var(--good); border-color: transparent; }
+.chip.warn { background: var(--warning-bg); color: var(--warning); border-color: transparent; margin-left: 0.3rem; }
+.chips-filter { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.9rem 0 0.6rem; }
+.chips-filter .chip { cursor: pointer; font-weight: 500; padding: 0.15rem 0.6rem; }
+.chips-filter .chip.active { background: var(--primary); color: var(--primary-ink); border-color: var(--primary); }
+.trace-what { font-size: 0.8rem; font-weight: 600; border-radius: 6px; padding: 0.05rem 0.45rem; background: var(--surface-2); color: var(--muted); }
+.trace-what.w-0 { background: var(--primary-soft); color: var(--primary); }
+.trace-what.w-1, .trace-what.w-2, .trace-what.w-3 { background: var(--new-bg); color: var(--new); }
+.trace-what.w-6, .trace-what.w-7 { background: var(--warning-bg); color: var(--warning); }
+.trace-what.w-9, .trace-what.w-10, .trace-what.w-11 { background: var(--good-bg); color: var(--good); }
+.trace-what.w-12 { background: #f1ebfd; color: #6a3fbf; }
+.others { margin-top: 1rem; }
+.others summary { cursor: pointer; margin-bottom: 0.5rem; }
+
+/* ---------- jobs ---------- */
+.back { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.85rem; margin-bottom: 0.5rem; }
+.steps { display: grid; gap: 0.6rem; }
+.job-step { padding: 0.8rem 1rem; }
+.page-head h1.mono { font-family: "Cascadia Mono", ui-monospace, Consolas, monospace; font-size: 1.6rem; }
+.step-n { display: inline-grid; place-items: center; width: 1.5rem; height: 1.5rem; border-radius: 50%; background: #f1ebfd; color: #6a3fbf; font-size: 0.78rem; font-weight: 700; margin-right: 0.25rem; }
+.dd-table { margin-top: 0.5rem; font-size: 0.85rem; }
+.dd-table td { padding: 0.2rem 0.6rem; border-bottom: 1px dashed var(--border); }
+.role { font-size: 0.75rem; font-weight: 600; border-radius: 6px; padding: 0.05rem 0.45rem; background: var(--surface-2); color: var(--muted); }
+.role.role-w { background: var(--critical-bg); color: var(--critical); }
+.role.role-r { background: var(--new-bg); color: var(--new); }
