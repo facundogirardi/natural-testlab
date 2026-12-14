@@ -300,7 +300,7 @@ details > summary { cursor: pointer; }
 .decision { border-radius: var(--radius-sm); padding: 0.5rem 0.8rem; margin-bottom: 0.6rem; font-size: 0.88rem; }
 .decision.aprobado { background: var(--good-bg); }
 
-fieldset { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.7rem 1rem 0.9rem; margin: 0.9rem 0; }
+fieldset { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.7rem 1rem 0.9rem; margin: 0.9rem 0; }
 legend { font-weight: 600; font-size: 0.88rem; padding: 0 0.35rem; }
 fieldset > button { margin-top: 0.5rem; }
 
@@ -440,3 +440,21 @@ fieldset > button { margin-top: 0.5rem; }
 .tag.batch-fallo, .tag.batch-error { background: var(--critical-bg); color: var(--critical); border-color: transparent; }
 .tag.batch-nuevo { background: var(--new-bg); color: var(--new); border-color: transparent; }
 .new-text { color: var(--new); }
+
+/* editor de casos: registros como fichas */
+.records { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.3rem; }
+.record { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); min-width: 0; }
+.record > summary { display: flex; align-items: center; gap: 0.6rem; padding: 0.45rem 0.75rem; cursor: pointer; list-style: none; }
+.record > summary::-webkit-details-marker { display: none; }
+.record > summary::before { content: "▸"; color: var(--faint); font-size: 0.8rem; }
+.record[open] > summary::before { content: "▾"; }
+.record[open] > summary { border-bottom: 1px solid var(--border); }
+.record-preview { flex: 1; min-width: 0; color: var(--muted); font-size: 0.8rem; font-family: "Cascadia Mono", ui-monospace, Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.record-actions { display: inline-flex; gap: 0.1rem; }
+.record-actions .link { padding: 0.15rem 0.4rem; }
+.record-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 0.15rem 0.75rem; padding: 0.6rem 0.75rem 0.75rem; }
+.record-field { margin: 0.2rem 0; min-width: 0; }
+.record-label { display: flex; justify-content: space-between; gap: 0.4rem; font-size: 0.78rem; min-width: 0; }
+.record-label .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.record-fmt { color: var(--faint); font-weight: 500; font-size: 0.72rem; white-space: nowrap; }
+.record-field input { width: 100%; min-width: 0; padding: 0.3rem 0.45rem; background: var(--surface); }

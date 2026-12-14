@@ -1,8 +1,19 @@
 import { useState } from "react";
 import { api, prog as progUrl } from "../api";
-import type { Analysis, Case, Values } from "../types";
+import type { Analysis, Case, Field, Values } from "../types";
 
 const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
+
+/** Formato de cada campo del DEFINE DATA (A10, N7.2, P9...), para mostrarlo junto al nombre. */
+function formats(fields: Field[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (fs: Field[]) => fs.forEach((x) => {
+    if (x.formato) out[x.nombre] = `${x.formato}${x.largo ?? ""}${x.decimales ? "," + x.decimales : ""}${x.ocurrencias ? ` (${x.ocurrencias})` : ""}`;
+    if (x.hijos) walk(x.hijos);
+  });
+  walk(fields);
+  return out;
+}
 
 // Editor de un caso: registros de cada work file, pantallas (online), parámetros y lo esperado.
 export default function CaseEditor({ prog, analysis: a, initial, onClose, onSaved }: {
@@ -24,6 +35,7 @@ export default function CaseEditor({ prog, analysis: a, initial, onClose, onSave
 
   const writes = a.adabas.filter((d) => ["STORE", "UPDATE", "DELETE"].includes(d.sentencia));
   const screenFields = [...new Set(a.pantallas.flatMap((s) => s.campos))];
+  const fmt = formats(a.datos.campos);
 
   const setWF = (wf: string, rows: Values[]) => setC({ ...c, work_files: { ...c.work_files, [wf]: rows } });
   const setScreens = (s: Values[]) => setC({ ...c, pantallas: s });
@@ -88,7 +100,7 @@ export default function CaseEditor({ prog, analysis: a, initial, onClose, onSave
           return (
             <fieldset key={key}>
               <legend>Work file {w.numero} (entrada) · {rows.length} registro(s)</legend>
-              <RowsTable fields={w.campos} rows={rows} onChange={(r) => setWF(key, r)} />
+              <Records noun="Registro" fields={w.campos} fmt={fmt} rows={rows} onChange={(r) => setWF(key, r)} />
               <button onClick={() => setWF(key, [...rows, rows.length ? { ...rows[rows.length - 1] } : {}])}>+ Registro</button>
             </fieldset>
           );
@@ -97,7 +109,7 @@ export default function CaseEditor({ prog, analysis: a, initial, onClose, onSave
         {a.pantallas.length > 0 && (
           <fieldset>
             <legend>Pantallas, en orden (cada fila es un INPUT que completa el usuario)</legend>
-            <RowsTable fields={[...screenFields, "_TECLA"]} labels={{ _TECLA: "Tecla" }} rows={c.pantallas ?? []} onChange={setScreens} />
+            <Records noun="Pantalla" fields={["_TECLA", ...screenFields]} labels={{ _TECLA: "Tecla" }} fmt={fmt} rows={c.pantallas ?? []} onChange={setScreens} />
             <button onClick={() => setScreens([...(c.pantallas ?? []), { _TECLA: "ENTER" }])}>+ Pantalla</button>
             <p className="small muted">Tecla: ENTER, PF1…PF24 o PA1. Terminá con la tecla de salida del programa (por ejemplo PF3) para que no quede esperando datos.</p>
           </fieldset>
@@ -106,7 +118,7 @@ export default function CaseEditor({ prog, analysis: a, initial, onClose, onSave
         {a.parametros.length > 0 && (
           <fieldset>
             <legend>Parámetros</legend>
-            <RowsTable fields={a.parametros} rows={[c.parametros ?? {}]} onChange={(r) => setC({ ...c, parametros: r[0] ?? {} })} fixed />
+            <Records noun="Parámetros" fields={a.parametros} fmt={fmt} rows={[c.parametros ?? {}]} onChange={(r) => setC({ ...c, parametros: r[0] ?? {} })} fixed />
           </fieldset>
         )}
 
@@ -150,8 +162,13 @@ export default function CaseEditor({ prog, analysis: a, initial, onClose, onSave
   );
 }
 
-function RowsTable({ fields, rows, onChange, labels = {}, fixed = false }: {
-  fields: string[]; rows: Values[]; onChange: (r: Values[]) => void; labels?: Record<string, string>; fixed?: boolean;
+/**
+ * Registros de entrada (o pantallas) como fichas: cada campo con su nombre y formato, en una
+ * grilla que baja de línea. Con muchos campos no se sale del recuadro; con muchos registros,
+ * cada ficha se puede plegar y muestra un resumen de sus valores.
+ */
+function Records({ noun, fields, rows, onChange, fmt, labels = {}, fixed = false }: {
+  noun: string; fields: string[]; rows: Values[]; onChange: (r: Values[]) => void; fmt: Record<string, string>; labels?: Record<string, string>; fixed?: boolean;
 }) {
   const set = (i: number, f: string, v: string) => onChange(rows.map((r, k) => (k === i ? { ...r, [f]: v } : r)));
   const move = (i: number, d: number) => {
@@ -160,28 +177,33 @@ function RowsTable({ fields, rows, onChange, labels = {}, fixed = false }: {
     onChange(r);
   };
   if (!rows.length) return <p className="small muted">(sin registros: el archivo queda vacío)</p>;
+  const preview = (r: Values) => fields.filter((f) => (r[f] ?? "").trim()).slice(0, 4).map((f) => `${labels[f] ?? f} = ${r[f]}`).join(" · ");
   return (
-    <div className="table-wrap">
-      <table className="edit">
-        <thead><tr>{!fixed && <th>#</th>}{fields.map((f) => <th key={f} className="mono">{labels[f] ?? f}</th>)}{!fixed && <th></th>}</tr></thead>
-        <tbody>
-          {rows.map((r, i) => (
-            <tr key={i}>
-              {!fixed && <td className="muted">{i + 1}</td>}
-              {fields.map((f) => (
-                <td key={f}><input className="mono" value={r[f] ?? ""} onChange={(e) => set(i, f, e.target.value)} aria-label={`${f} fila ${i + 1}`} /></td>
-              ))}
-              {!fixed && (
-                <td className="nowrap">
-                  <button className="link" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Subir">↑</button>
-                  <button className="link" disabled={i === rows.length - 1} onClick={() => move(i, 1)} aria-label="Bajar">↓</button>
-                  <button className="link danger" onClick={() => onChange(rows.filter((_, k) => k !== i))} aria-label="Quitar">✕</button>
-                </td>
-              )}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="records">
+      {rows.map((r, i) => (
+        <details className="record" key={i} open={fixed || rows.length <= 3 || i === rows.length - 1}>
+          <summary>
+            <b>{fixed ? noun : `${noun} ${i + 1}`}</b>
+            <span className="record-preview">{preview(r) || "sin datos"}</span>
+            {!fixed && (
+              <span className="record-actions" onClick={(e) => e.preventDefault()}>
+                <button type="button" className="link" disabled={i === 0} onClick={() => move(i, -1)} title="Subir" aria-label={`Subir ${noun} ${i + 1}`}>↑</button>
+                <button type="button" className="link" disabled={i === rows.length - 1} onClick={() => move(i, 1)} title="Bajar" aria-label={`Bajar ${noun} ${i + 1}`}>↓</button>
+                <button type="button" className="link" onClick={() => onChange([...rows.slice(0, i + 1), { ...r }, ...rows.slice(i + 1)])} title="Duplicar">⧉</button>
+                <button type="button" className="link danger" onClick={() => onChange(rows.filter((_, k) => k !== i))} title="Quitar" aria-label={`Quitar ${noun} ${i + 1}`}>✕</button>
+              </span>
+            )}
+          </summary>
+          <div className="record-grid">
+            {fields.map((f) => (
+              <label key={f} className="record-field">
+                <span className="record-label"><span className="mono">{labels[f] ?? f}</span>{fmt[f] && <span className="record-fmt">{fmt[f]}</span>}</span>
+                <input className="mono" value={r[f] ?? ""} onChange={(e) => set(i, f, e.target.value)} placeholder={f === "_TECLA" ? "ENTER" : ""} />
+              </label>
+            ))}
+          </div>
+        </details>
+      ))}
     </div>
   );
 }
